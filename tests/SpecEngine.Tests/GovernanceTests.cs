@@ -29,6 +29,36 @@ public class GovernanceTests
         Assert.Throws<InvalidDataException>(() => Engine.Validate(m with { CreditBudget = 0 }));
     }
 
+    [Fact] public async Task ModelEscalatesAfterPriorCallsOfTheRoleInTheSpec()
+    {
+        using var f = new Fixture(); var seen = new List<(Role, string)>();
+        var m = f.Manifest with
+        {
+            MaxAttempts = 4, MaxAnalystRuns = 0,
+            Roles = [new(Role.Implementer, "cheap", Escalation: [new(2, "mid"), new(3, "strong", 9)]), new(Role.Reviewer, "cheap-rev", Escalation: [new(1, "strong-rev")])],
+        };
+        Engine.Validate(m);
+        Assert.Throws<InvalidDataException>(() => Engine.Validate(m with { Roles = [new(Role.Implementer, "a", Escalation: [new(2, "b"), new(2, "c")])] }));
+        Assert.Throws<InvalidDataException>(() => Engine.Validate(m with { Roles = [new(Role.Implementer, "a", Escalation: [new(0, "b")])] }));
+        var reviews = 0;
+        var runner = new FakeRunner((r, _) =>
+        {
+            seen.Add((r.Role, r.Settings!.Model));
+            var pass = PassFor(r);
+            return Task.FromResult(r.Role == Role.Reviewer && ++reviews < 3 ? pass with { Verdict = Verdict.Repair, Findings = [new("F1", "C1", "falta teste", "x")] } : pass);
+        });
+        var state = await new Engine(runner, new FakeVerifier()).RunAsync(m, "001", "V1", default);
+        Assert.Equal(Phase.Done, state.Phase);
+        Assert.Equal(new[]
+        {
+            (Role.Implementer, "cheap"), (Role.Reviewer, "cheap-rev"),
+            (Role.Repairer, "cheap"), (Role.Reviewer, "strong-rev"),
+            (Role.Repairer, "mid"), (Role.Reviewer, "strong-rev"),
+        }, seen);
+        Assert.Equal(9m, RolePolicy.For(m, Role.Repairer, 4, 3).MaxAiCredits);
+        Assert.Equal("strong", RolePolicy.For(m, Role.Repairer, 4, 3).Model);
+    }
+
     [Fact] public async Task ModelsAndMeasuredCreditsAreRecordedPerInvocation()
     {
         using var f = new Fixture(); var seen = new List<(Role, string, decimal?)>();

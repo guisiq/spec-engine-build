@@ -20,7 +20,9 @@ public sealed record CommandSpec(string Id, string FileName, string[] Arguments,
 public sealed record SpecDefinition(string Id, string Scope, string[] Dependencies, string[] Inputs, Criterion[] Criteria,
     string? Parent = null, string[]? WritableRoots = null);
 /// <summary>Model and AI-credit limit for one role. MaxAiCredits is enforced by the SDK session and charged by the engine.</summary>
-public sealed record RoleSettings(Role Role, string Model, decimal? MaxAiCredits = null, bool Experimental = false);
+/// <param name="Escalation">Steps applied once the role (Repairer counts implementer calls too) was invoked AfterCalls times in the spec.</param>
+public sealed record RoleSettings(Role Role, string Model, decimal? MaxAiCredits = null, bool Experimental = false, ModelStep[]? Escalation = null);
+public sealed record ModelStep(int AfterCalls, string Model, decimal? MaxAiCredits = null);
 /// <summary>Spec completed outside this engine (for example by the legacy orchestrator); checked read-only.</summary>
 public sealed record ExternalPrerequisite(string SpecId, string StatusFile, string StateFile, string? Handoff = null);
 public sealed record Manifest(string Workspace, string[] AuthorityFiles, SpecDefinition[] Specs, CommandSpec[] Verification,
@@ -29,7 +31,23 @@ public sealed record Manifest(string Workspace, string[] AuthorityFiles, SpecDef
     RoleSettings[]? Roles = null, decimal? CreditBudget = null, int AnalyzeEvery = 0, int MaxAnalystRuns = 5,
     string? RepairPromotionModel = null, int RepairPromotionAfter = 0, ExternalPrerequisite[]? ExternalPrerequisites = null,
     string[]? SnapshotExclude = null, int AddendumTimeoutSeconds = 600, int MaxToolCalls = 100, LocalDecisionSettings? LocalDecision = null,
-    int AnalystTunedAfter = 3, bool AutoCommit = false);
+    int AnalystTunedAfter = 3, bool AutoCommit = false, Dictionary<string, McpServerSettings>? McpServers = null, LoopSettings? Loop = null);
+/// <summary>
+/// MCP server exposed to agent sessions when web research is enabled. <see cref="Tools"/> is an explicit allowlist.
+/// "${env:NAME}" inside <see cref="Env"/>/<see cref="Headers"/> is resolved at session start; entries with unset variables are dropped.
+/// </summary>
+public sealed record McpServerSettings(string Type, string[] Tools, string? Command = null, string[]? Args = null, string? Url = null,
+    Dictionary<string, string>? Env = null, Dictionary<string, string>? Headers = null, int? TimeoutMs = null);
+/// <summary>
+/// Autonomous loop: after the scope completes, the proposal file written by the last analysis spec is validated and
+/// appended to the manifest as the next iteration (proposed specs + one analysis spec from <see cref="AnalysisTemplate"/>).
+/// </summary>
+public sealed record LoopSettings(string Scope, string IdPrefix, string ProposalFile, string SpecRoot, string AnalysisTemplate,
+    string[] CommonInputs, string[] VerifyIds, string[] AnalysisAcceptance, int MaxIterations = 20, LoopDecision[]? ApprovalRequiredFor = null);
+public enum LoopDecision { Deepen, ScaleUp, Pivot, RefuteBranch, Stop }
+public sealed record LoopSpecProposal(string Slug, string Title, string Goal, string[] Scope, string[] OutOfScope, string[] Tasks, string[] Acceptance);
+public sealed record LoopProposal(int Iteration, LoopDecision Decision, string Rationale, string[] Evidence, LoopSpecProposal[] Specs, string[]? CarryForward = null);
+public sealed record LoopState(int Iteration, string? AppliedProposalHash, string? PendingProposalHash, string[] SpecIds, string Message, DateTimeOffset At);
 /// <summary>
 /// Local typed-decision backend (plan §16). Not an agent role: it backs only the <c>decision.*</c> broker tools.
 /// When <see cref="Command"/> is set the engine starts and supervises the server under <see cref="BudgetBytes"/>;

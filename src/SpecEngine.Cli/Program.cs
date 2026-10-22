@@ -59,22 +59,19 @@ try
     {
         Console.WriteLine(Json.Encode(new { approved = args[2], subspecs = SplitPlanner.Apply(args[1], args[2]) })); return 0;
     }
-    var manifest = Engine.Load(args[1]);
-    if (args.Contains("--unlimited-attempts")) manifest = manifest with { MaxAttempts = 0 };
-    if (Option(args, "--credit-budget") is { } cb)
-        manifest = manifest with { CreditBudget = decimal.Parse(cb, System.Globalization.CultureInfo.InvariantCulture) };
-    if (Option(args, "--max-analyst-runs") is { } ar)
-        manifest = manifest with { MaxAnalystRuns = int.Parse(ar, System.Globalization.CultureInfo.InvariantCulture) };
-    if (Option(args, "--analyst-tuned-after") is { } ta)
-        manifest = manifest with { AnalystTunedAfter = int.Parse(ta, System.Globalization.CultureInfo.InvariantCulture) };
-    if (args.Contains("--auto-commit") && args.Contains("--no-auto-commit"))
-        throw new InvalidDataException("--auto-commit e --no-auto-commit são incompatíveis.");
-    if (args.Contains("--auto-commit")) manifest = manifest with { AutoCommit = true };
-    if (args.Contains("--no-auto-commit")) manifest = manifest with { AutoCommit = false };
+    if (args[0] == "loop-approve")
+    {
+        var step = LoopPlanner.Advance(args[1], approve: true);
+        Console.WriteLine(Json.Encode(new { step.Outcome, step.Message, step.SpecIds })); return step.Outcome == LoopPlanner.Outcome.Applied ? 0 : 1;
+    }
+    var manifest = Overrides(Engine.Load(args[1]), args);
     Engine.Validate(manifest);
     switch (args[0])
     {
         case "validate": Console.WriteLine("Manifesto válido. Nenhum agente executado."); return 0;
+        case "probe-mcp": Console.WriteLine(Json.Encode(await CopilotRunner.ProbeMcpAsync(manifest, shutdown.Token))); return 0;
+        case "loop-status":
+            Console.WriteLine(Json.Encode(new { loop = LoopPlanner.State(new Store(manifest.Workspace)), manifest.Loop })); return 0;
         case "discard-split" when args.Length == 3: SplitPlanner.Discard(manifest, args[2]); Console.WriteLine("Proposta descartada."); return 0;
         case "credits" when args.Length == 3:
         {
@@ -120,41 +117,79 @@ try
             Console.WriteLine(Json.Encode(result)); return result.Phase == Phase.Done ? 0 : 1;
         }
         case "run-all" when args.Length >= 3:
+            return await RunSequence(manifest, args[2], Option(args, "--from"), Option(args, "--to"));
+        case "loop":
         {
-            var plan = SpecSequence.Plan(manifest, args[2], Option(args, "--from"), Option(args, "--to"));
-            var store = new Store(manifest.Workspace);
-            Console.Error.WriteLine("Sequência: " + string.Join(" -> ", plan.Select(s => s.Id)));
-            foreach (var s in plan)
+            var loop = manifest.Loop ?? throw new InvalidDataException("Manifesto sem seção loop.");
+            var pending = LoopPlanner.State(new Store(manifest.Workspace));
+            if (pending.PendingProposalHash is not null) { Console.Error.WriteLine("Proposta aguardando aprovação: " + pending.Message + " Use loop-approve."); return 3; }
+            while (true)
             {
-                var st = store.Read<RunState>(s.Id, "state.json");
-                Console.Error.WriteLine($"  {s.Id,-45} {st?.Phase.ToString() ?? "Pending",-17} tentativas {st?.Attempts ?? 0,2}  análises {st?.AnalystRuns ?? 0}/{manifest.MaxAnalystRuns}  créditos {CreditLedger.Spent(store, s.Id),8:0.##}/{manifest.CreditBudget?.ToString("0.##") ?? "-"}");
-            }
-            await using var decisions = await DecisionBackend.CreateAsync(manifest, Option(args, "--decisions"), args.Contains("--no-local-decision"), shutdown.Token);
-            var engine = new Engine(new CopilotRunner(manifest, !args.Contains("--no-web")), new ProcessVerifier(), decisions?.Engine) { Log = args.Contains("--quiet") ? null : line => Console.Error.WriteLine(line) };
-            var summary = new List<object>();
-            foreach (var spec in plan)
-            {
-                if (SpecSequence.IsDone(store, spec.Id)) { summary.Add(new { spec = spec.Id, phase = Phase.Done, skipped = true }); continue; }
-                Console.Error.WriteLine("Executando " + spec.Id + "...");
-                var result = await engine.RunAsync(manifest, spec.Id, args[2], shutdown.Token);
-                Console.WriteLine(Json.Encode(result));
-                summary.Add(new { spec = spec.Id, phase = result.Phase, skipped = false });
-                if (result.Phase != Phase.Done)
+                var exit = await RunSequence(manifest, loop.Scope, null, null);
+                if (exit != 0) return exit;
+                var step = LoopPlanner.Advance(args[1]);
+                Console.Error.WriteLine(Json.Encode(new { loop = step.Outcome, step.Message, step.SpecIds, decision = step.Proposal?.Decision }));
+                switch (step.Outcome)
                 {
-                    Console.Error.WriteLine(Json.Encode(new { stoppedAt = spec.Id, summary }));
-                    return 1;
+                    case LoopPlanner.Outcome.Applied: manifest = Overrides(Engine.Load(args[1]), args); Engine.Validate(manifest); continue;
+                    case LoopPlanner.Outcome.AwaitingApproval: return 3;
+                    case LoopPlanner.Outcome.NoNewProposal: return 1;
+                    default: return 0;
                 }
             }
-            Console.Error.WriteLine(Json.Encode(new { completed = true, summary }));
-            return 0;
         }
     }
     Help(); return 2;
+
+    async Task<int> RunSequence(Manifest manifest, string scope, string? from, string? to)
+    {
+        var plan = SpecSequence.Plan(manifest, scope, from, to);
+        var store = new Store(manifest.Workspace);
+        Console.Error.WriteLine("Sequência: " + string.Join(" -> ", plan.Select(s => s.Id)));
+        foreach (var s in plan)
+        {
+            var st = store.Read<RunState>(s.Id, "state.json");
+            Console.Error.WriteLine($"  {s.Id,-45} {st?.Phase.ToString() ?? "Pending",-17} tentativas {st?.Attempts ?? 0,2}  análises {st?.AnalystRuns ?? 0}/{manifest.MaxAnalystRuns}  créditos {CreditLedger.Spent(store, s.Id),8:0.##}/{manifest.CreditBudget?.ToString("0.##") ?? "-"}");
+        }
+        await using var decisions = await DecisionBackend.CreateAsync(manifest, Option(args, "--decisions"), args.Contains("--no-local-decision"), shutdown.Token);
+        var engine = new Engine(new CopilotRunner(manifest, !args.Contains("--no-web")), new ProcessVerifier(), decisions?.Engine) { Log = args.Contains("--quiet") ? null : line => Console.Error.WriteLine(line) };
+        var summary = new List<object>();
+        foreach (var spec in plan)
+        {
+            if (SpecSequence.IsDone(store, spec.Id)) { summary.Add(new { spec = spec.Id, phase = Phase.Done, skipped = true }); continue; }
+            Console.Error.WriteLine("Executando " + spec.Id + "...");
+            var result = await engine.RunAsync(manifest, spec.Id, scope, shutdown.Token);
+            Console.WriteLine(Json.Encode(result));
+            summary.Add(new { spec = spec.Id, phase = result.Phase, skipped = false });
+            if (result.Phase != Phase.Done)
+            {
+                Console.Error.WriteLine(Json.Encode(new { stoppedAt = spec.Id, summary }));
+                return 1;
+            }
+        }
+        Console.Error.WriteLine(Json.Encode(new { completed = true, summary }));
+        return 0;
+    }
 }
 catch (OperationCanceledException) { Console.Error.WriteLine("Execução cancelada."); return 130; }
 catch (Exception ex) { Console.Error.WriteLine(ex.GetType().Name + ": " + Redaction.Apply(ex.Message)); return 1; }
 
 static string? Option(string[] a, string name) { var i = Array.IndexOf(a, name); return i >= 0 && i + 1 < a.Length ? a[i + 1] : null; }
+static Manifest Overrides(Manifest manifest, string[] args)
+{
+    if (args.Contains("--unlimited-attempts")) manifest = manifest with { MaxAttempts = 0 };
+    if (Option(args, "--credit-budget") is { } cb)
+        manifest = manifest with { CreditBudget = decimal.Parse(cb, System.Globalization.CultureInfo.InvariantCulture) };
+    if (Option(args, "--max-analyst-runs") is { } ar)
+        manifest = manifest with { MaxAnalystRuns = int.Parse(ar, System.Globalization.CultureInfo.InvariantCulture) };
+    if (Option(args, "--analyst-tuned-after") is { } ta)
+        manifest = manifest with { AnalystTunedAfter = int.Parse(ta, System.Globalization.CultureInfo.InvariantCulture) };
+    if (args.Contains("--auto-commit") && args.Contains("--no-auto-commit"))
+        throw new InvalidDataException("--auto-commit e --no-auto-commit são incompatíveis.");
+    if (args.Contains("--auto-commit")) manifest = manifest with { AutoCommit = true };
+    if (args.Contains("--no-auto-commit")) manifest = manifest with { AutoCommit = false };
+    return manifest;
+}
 static void Help() => Console.WriteLine("""
 SpecEngine
   validate <manifest.json>
@@ -163,6 +198,11 @@ SpecEngine
       sem --decisions, usa "localDecision" do manifesto (servidor supervisionado < 2 GB, só para ferramentas decision.*)
   run-all <manifest.json> <scope> [--from <spec-id>] [--to <spec-id>] [--no-web] [--decisions ...] [--no-local-decision]
       executa as specs do scope em ordem de dependência, pula as já Done e para na primeira que não concluir
+  loop <manifest.json> [opções de run-all]     run-all do loop.scope; ao concluir aplica a proposta da análise e repete
+      saída 0 = parada decidida/limite, 1 = spec não concluída ou sem nova proposta, 3 = aguarda loop-approve
+  loop-approve <manifest.json>                   aplica a proposta pendente (decisões que exigem aprovação humana)
+  loop-status <manifest.json>                    iteração atual, proposta aplicada/pendente
+  probe-mcp <manifest.json>                      lista ferramentas MCP vistas pela sessão (sem prompt)
   --unlimited-attempts (run/run-all)             sem limite de tentativas; para só pelo creditBudget da spec
       equivale a "maxAttempts": 0 no manifesto (exige "creditBudget")
   --quiet (run/run-all)                          não exibe o status em tempo real (stderr)

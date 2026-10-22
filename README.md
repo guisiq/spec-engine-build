@@ -39,6 +39,10 @@ validate <manifest.json>
 status <manifest.json>
 run <manifest.json> <spec-id> <scope> [--no-web] [--decisions rules|http://127.0.0.1:PORT/decide] [--no-local-decision]
 run-all <manifest.json> <scope> [--from <spec-id>] [--to <spec-id>]
+loop <manifest.json> [opções de run-all]
+loop-approve <manifest.json>
+loop-status <manifest.json>
+probe-mcp <manifest.json>
 journal <manifest.json> <spec-id>
 credits <manifest.json> <spec-id>
 addenda <manifest.json> <spec-id>
@@ -51,6 +55,37 @@ compare <proposal.json> <baseline-rows.json> <candidate-rows.json> [policy.json]
 probe-inference [--budget BYTES] [--timeout S] [--stdin FILE] -- <exe> [args...]
 gpu
 ```
+
+### Escalada de modelo por papel
+
+`roles[].escalation` recebe uma lista `[{ "afterCalls": N, "model": "...", "maxAiCredits"?: X }]`
+com `afterCalls` estritamente crescente. Antes de cada invocação, a engine
+conta no `credits.jsonl` da spec quantas chamadas anteriores aquele papel já
+teve e usa o último degrau com `afterCalls <= chamadas`.
+
+- O Repairer sem configuração própria compartilha o contador e os degraus do
+  Implementer.
+- O Analyst sem configuração própria compartilha os do Architect.
+- `repairPromotionModel`, quando configurado, continua sendo aplicado depois
+  da escalada.
+
+### Loop autônomo e MCP
+
+`loop` executa `run-all` do `loop.scope`. Ao concluir, lê `loop.proposalFile`,
+gravado pela última spec de análise, valida a iteração esperada, a decisão, as
+evidências e de 1 a 4 specs, e anexa ao manifesto as specs
+`<idPrefix><NN><a..d>-<slug>` mais `<idPrefix><NN>z-analise`, gerada a partir
+de `loop.analysisTemplate`. Depois repete.
+
+- Decisões listadas em `approvalRequiredFor` (padrão: `ScaleUp`) pausam o
+  loop até `loop-approve`.
+- `Stop` encerra o loop.
+- O estado fica em `.spec-engine/loop.json`.
+
+`mcpServers` (`stdio` ou `http`) exige uma lista explícita de `tools`. Elas
+entram no allowlist como `servidor/ferramenta`, e só elas são aprovadas.
+`${env:NOME}` em `env`/`headers` é resolvido no início da sessão. O MCP só é
+ligado quando a web está habilitada (sem `--no-web`).
 
 ### Tentativas e Analyst
 

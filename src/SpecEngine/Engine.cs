@@ -24,7 +24,7 @@ public sealed class Engine(IAgentRunner agents, IVerifier verifier, ILocalDecisi
         foreach (var c in m.Verification)
             if (string.IsNullOrWhiteSpace(c.FileName) || c.TimeoutSeconds < 1) throw new InvalidDataException("Comando inválido.");
         foreach (var file in m.AuthorityFiles) if (!File.Exists(Paths.Inside(m.Workspace, file))) throw new FileNotFoundException(file);
-        RolePolicy.Validate(m); ExternalGate.Validate(m); ValidateLocalDecision(m.LocalDecision);
+        RolePolicy.Validate(m); ExternalGate.Validate(m); ValidateLocalDecision(m.LocalDecision); McpPolicy.Validate(m);
         var external = (m.ExternalPrerequisites ?? []).Select(e => e.SpecId).ToHashSet();
         string? previous = null;
         foreach (var spec in m.Specs)
@@ -42,6 +42,7 @@ public sealed class Engine(IAgentRunner agents, IVerifier verifier, ILocalDecisi
             previous = spec.Id;
         }
         foreach (var root in m.WritableRoots) _ = Paths.Inside(m.Workspace, root);
+        LoopPlanner.Validate(m);
     }
 
     private static void ValidateLocalDecision(LocalDecisionSettings? d)
@@ -268,7 +269,7 @@ public sealed class Engine(IAgentRunner agents, IVerifier verifier, ILocalDecisi
         async Task<(string Id, AgentResult Result)> Invoke(Role role, string? id = null)
         {
             id ??= Guid.NewGuid().ToString("N");
-            var settings = RolePolicy.For(m, role, attempts);
+            var settings = RolePolicy.For(m, role, attempts, RolePolicy.PriorCalls(m, store, spec.Id, role));
             var limit = CreditLedger.Limit(m, settings, CreditLedger.Spent(store, spec.Id));
             settings = settings with { MaxAiCredits = limit };
             var package = ContextAssembler.Package(m, spec, store, new(role, attempts, findings, lastProgress, unconfirmed, evidence.TakeLast(6).ToArray(), memory, role == Role.Analyst ? analystRuns : 0));

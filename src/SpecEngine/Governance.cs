@@ -7,7 +7,7 @@ namespace SpecEngine;
 /// <summary>Model and AI-credit settings per role, with optional repair promotion after repeated failed repairs.</summary>
 public static class RolePolicy
 {
-    public static RoleSettings For(Manifest m, Role role, int attempt)
+    public static RoleSettings For(Manifest m, Role role, int attempt, int priorCalls = 0)
     {
         var settings = Find(m, role) ?? role switch
         {
@@ -16,18 +16,36 @@ public static class RolePolicy
             _ => null,
         } ?? new RoleSettings(role, m.Model);
         settings = settings with { Role = role };
+        if (settings.Escalation?.LastOrDefault(s => s.AfterCalls <= priorCalls) is { } step)
+            settings = settings with { Model = step.Model, MaxAiCredits = step.MaxAiCredits ?? settings.MaxAiCredits };
         // attempt 1 is the implementer; attempt - 1 repairs have been started including the current one.
         if (role == Role.Repairer && m.RepairPromotionModel is { Length: > 0 } promoted && m.RepairPromotionAfter > 0 && attempt - 1 > m.RepairPromotionAfter)
             settings = settings with { Model = promoted };
         return settings;
     }
     private static RoleSettings? Find(Manifest m, Role role) => m.Roles?.FirstOrDefault(r => r.Role == role);
+    /// <summary>Prior invocations that drive escalation; implementer and repairer share one counter when the repairer inherits implementer settings.</summary>
+    public static int PriorCalls(Manifest m, Store store, string spec, Role role)
+    {
+        Role[] counted = role switch
+        {
+            Role.Repairer when Find(m, Role.Repairer) is null => [Role.Implementer, Role.Repairer],
+            Role.Implementer when Find(m, Role.Repairer) is null => [Role.Implementer, Role.Repairer],
+            Role.Analyst when Find(m, Role.Analyst) is null => [Role.Architect, Role.Analyst],
+            _ => [role],
+        };
+        return store.Lines<CreditRecord>(spec, CreditLedger.File).Count(r => counted.Contains(r.Role));
+    }
     public static void Validate(Manifest m)
     {
         if (m.Roles is { } roles)
         {
             if (roles.Select(r => r.Role).Distinct().Count() != roles.Length) throw new InvalidDataException("Papel duplicado em roles.");
             if (roles.Any(r => string.IsNullOrWhiteSpace(r.Model) || r.MaxAiCredits is <= 0)) throw new InvalidDataException("Papel sem modelo ou com limite de créditos inválido.");
+            foreach (var r in roles)
+                if (r.Escalation is { } steps && (steps.Any(s => s.AfterCalls < 1 || string.IsNullOrWhiteSpace(s.Model) || s.MaxAiCredits is <= 0)
+                    || steps.Zip(steps.Skip(1)).Any(p => p.Second.AfterCalls <= p.First.AfterCalls)))
+                    throw new InvalidDataException($"roles[{r.Role}].escalation: afterCalls >= 1 estritamente crescente, modelo e créditos válidos.");
         }
         if (m.CreditBudget is <= 0 || m.AnalyzeEvery < 0 || m.MaxAnalystRuns is < 0 or > 10 || m.AnalystTunedAfter is < 0 or > 10 || m.RepairPromotionAfter < 0 || m.AddendumTimeoutSeconds < 1 || m.MaxToolCalls is < 1 or > 10000)
             throw new InvalidDataException("Orçamento de créditos, analista, promoção, adendos ou ferramentas inválido.");
