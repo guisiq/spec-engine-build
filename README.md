@@ -56,6 +56,27 @@ probe-inference [--budget BYTES] [--timeout S] [--stdin FILE] -- <exe> [args...]
 gpu
 ```
 
+### Estrutura do handoff
+
+`handoffHeadings` é uma lista opcional no manifesto com as linhas de título
+obrigatórias do handoff. Não há títulos fixos no código. Por exemplo:
+
+```json
+"handoffHeadings": ["## Contratos implementados", "## API pública", "## Decisões", "## Testes e gates", "## Limitações conhecidas"]
+```
+
+Campo omitido, `null` ou `[]` permite estrutura livre. Quando configurados,
+os títulos devem ser únicos, não vazios, de uma linha e sem espaços nas
+extremidades. O agente deve copiá-los literalmente, sem tradução; o conteúdo
+livre continua em português do Brasil. A validação distingue maiúsculas de
+minúsculas e aceita quebras de linha LF ou CRLF.
+
+O limite de 16 KiB (16.384 bytes UTF-8) vale também para estrutura livre.
+Erros de tamanho informam o número de bytes; erros de estrutura listam os
+títulos ausentes. A conclusão usa o handoff do implementador/reparador, não
+o do revisor. `handoffHeadings` participa do hash do contrato: conclusões
+anteriores à mudança de contrato precisam de nova revisão explícita.
+
 ### Escalada de modelo por papel
 
 `roles[].escalation` recebe uma lista `[{ "afterCalls": N, "model": "...", "maxAiCredits"?: X }]`

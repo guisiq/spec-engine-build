@@ -18,6 +18,10 @@ public sealed class Engine(IAgentRunner agents, IVerifier verifier, ILocalDecisi
             throw new InvalidDataException("Manifesto incompleto ou orçamento inválido.");
         if (m.MaxAttempts == 0 && m.CreditBudget is null)
             throw new InvalidDataException("maxAttempts 0 (tentativas ilimitadas) exige creditBudget por spec.");
+        if (m.HandoffHeadings is { } headings &&
+            (headings.Any(h => string.IsNullOrWhiteSpace(h) || h != h.Trim() || h.Contains('\r') || h.Contains('\n')) ||
+             headings.Distinct(StringComparer.Ordinal).Count() != headings.Length))
+            throw new InvalidDataException("handoffHeadings exige títulos únicos, não vazios, de uma linha e sem espaços nas extremidades.");
         var seen = new HashSet<string>();
         var commands = m.Verification.Select(c => c.Id).ToHashSet();
         if (commands.Count != m.Verification.Length || !m.Verification.Any(c => c.Required)) throw new InvalidDataException("Gates obrigatórios ausentes/duplicados.");
@@ -63,7 +67,7 @@ public sealed class Engine(IAgentRunner agents, IVerifier verifier, ILocalDecisi
     /// invalidate specs that were already completed.
     /// </summary>
     public static string ContractHash(Manifest m, SpecDefinition spec) =>
-        Identity.Text(Json.Encode(new { m.AuthorityFiles, m.Verification, m.WritableRoots, spec, PolicyVersion }));
+        Identity.Text(Json.Encode(new { m.AuthorityFiles, m.Verification, m.WritableRoots, m.HandoffHeadings, spec, PolicyVersion }));
 
     public const string PolicyVersion = "engine-policy-v3";
     private static readonly Phase[] Interruptible = [Phase.Implementing, Phase.Verifying, Phase.Reviewing, Phase.FinalVerification];
@@ -186,7 +190,7 @@ public sealed class Engine(IAgentRunner agents, IVerifier verifier, ILocalDecisi
                 checks = await Verify("final", diagnostics);
                 if (!Passed(checks)) { ledger.Report("verify", Failures(checks), evidence[^1]); findings = ledger.OpenFindings; Record("Gate final falhou."); continue; }
                 if (Identity.Workspace(m.Workspace, m.SnapshotExclude) != reviewedHash) { Record("Verificação alterou conteúdo."); return Set(Phase.Blocked, "Verificação modificou conteúdo revisado."); }
-                ValidateHandoff(impl.Handoff);
+                ValidateHandoff(impl.Handoff, m.HandoffHeadings);
                 if (m.AutoCommit)
                 {
                     Say("Revisão e gates finais aprovados; commit das alterações registradas.");
@@ -309,10 +313,14 @@ public sealed class Engine(IAgentRunner agents, IVerifier verifier, ILocalDecisi
         store.Append(spec.Id, "progress.jsonl", record); store.Event(runId, "Progress", new { attempt, executionId, stop, changed = record.ChangedFiles.Length }, spec.Id);
         return record;
     }
-    public static void ValidateHandoff(string text)
+    public static void ValidateHandoff(string text, string[]? headings = null)
     {
-        string[] headings = ["## Contracts implemented", "## Public API", "## Decisions", "## Tests and gates", "## Known limitations"];
-        if (Encoding.UTF8.GetByteCount(text) > 16 * 1024 || headings.Any(h => !text.Split('\n').Any(l => l.TrimEnd('\r') == h)))
-            throw new InvalidDataException("Handoff inválido: cinco seções obrigatórias, até 16 KiB.");
+        var bytes = Encoding.UTF8.GetByteCount(text);
+        if (bytes > 16 * 1024)
+            throw new InvalidDataException($"Handoff excede o limite de 16 KiB (16384 bytes UTF-8): {bytes} bytes.");
+        var lines = text.Split('\n').Select(l => l.TrimEnd('\r')).ToHashSet(StringComparer.Ordinal);
+        var missing = (headings ?? []).Where(h => !lines.Contains(h)).ToArray();
+        if (missing.Length > 0)
+            throw new InvalidDataException("Handoff inválido: títulos obrigatórios ausentes (handoffHeadings): " + string.Join(", ", missing));
     }
 }

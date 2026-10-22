@@ -65,7 +65,7 @@ public sealed class CopilotRunner(Manifest manifest, bool webEnabled) : IAgentRu
                 })
         }, ct);
         var schemaExample = new AgentResult(Verdict.Pass, "Resumo em português", request.Spec.Criteria.Select(c => c.Id).ToArray(), [],
-            "## Contracts implemented\n\n## Public API\n\n## Decisions\n\n## Tests and gates\n\n## Known limitations\n",
+            manifest.HandoffHeadings is { Length: > 0 } headings ? string.Join("\n\n", headings) + "\n" : "Resumo da implementação e das evidências.",
             [new(MemoryKind.Decision, "Decisão ativa com fonte verificável", [new("caminho/relativo.cs", "SHA256-HEX-do-files.read")])],
             new("Motivo de parada", "Próxima ação concreta", ["Hipótese descartada e por quê"]));
         var roleRules = request.Role switch
@@ -85,7 +85,7 @@ public sealed class CopilotRunner(Manifest manifest, bool webEnabled) : IAgentRu
         };
         var prompt = $"Papel: {request.Role}. Trabalhe apenas nesta spec. Use engine_catalog e engine_call para acessar arquivos. " + roleRules +
             "Idioma: escreva em português do Brasil todo texto livre — perguntas (inclusive question/options de decision.decide e decision.batch), " +
-            "lacunas e mensagens de Blocked, summary, findings, handoff e evidências; preserve literalmente identificadores, chaves/enums JSON, APIs, comandos, caminhos e logs. " +
+            "lacunas e mensagens de Blocked, summary, findings, handoff e evidências; preserve literalmente identificadores, chaves/enums JSON, APIs, comandos, caminhos, logs e os títulos configurados em handoffHeadings. " +
             "Revisor/arquiteto/analista não editam fontes. Não invente evidências. Ao terminar chame engine_submit com JSON no formato: " + Json.Encode(schemaExample) +
             "\nVerdict: Pass, Repair ou Blocked. Findings: [{id,criterionId,description,evidence}]. Informe TODOS os critérios cobertos. " +
             "Pass exige nenhuma pendência. Revisão deve inspecionar arquivos, não apenas aceitar o relato. " +

@@ -39,6 +39,7 @@ public static class ExecutionHistory
         workflow = "Implementer (tentativa 1) ou Repairer -> gates iniciais -> Reviewer -> gates finais -> commit opcional -> Done. Repair ou cobertura incompleta volta ao reparador.",
         architect = "Só é consultado quando Implementer/Repairer retorna Blocked; a engine registra a decisão e interrompe. Reviewer/Analyst Blocked interrompe diretamente.",
         verification = m.Verification,
+        handoff = new { headings = m.HandoffHeadings, maxUtf8Bytes = 16 * 1024 },
         history = "runs.history pagina invocações; runs.inspect mostra resultado, progresso, ferramentas e gates da spec atual. verify.last fornece erros e cauda dos gates."
     };
 

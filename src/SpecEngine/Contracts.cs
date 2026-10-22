@@ -31,7 +31,8 @@ public sealed record Manifest(string Workspace, string[] AuthorityFiles, SpecDef
     RoleSettings[]? Roles = null, decimal? CreditBudget = null, int AnalyzeEvery = 0, int MaxAnalystRuns = 5,
     string? RepairPromotionModel = null, int RepairPromotionAfter = 0, ExternalPrerequisite[]? ExternalPrerequisites = null,
     string[]? SnapshotExclude = null, int AddendumTimeoutSeconds = 600, int MaxToolCalls = 100, LocalDecisionSettings? LocalDecision = null,
-    int AnalystTunedAfter = 3, bool AutoCommit = false, Dictionary<string, McpServerSettings>? McpServers = null, LoopSettings? Loop = null);
+    int AnalystTunedAfter = 3, bool AutoCommit = false, Dictionary<string, McpServerSettings>? McpServers = null, LoopSettings? Loop = null,
+    string[]? HandoffHeadings = null);
 /// <summary>
 /// MCP server exposed to agent sessions when web research is enabled. <see cref="Tools"/> is an explicit allowlist.
 /// "${env:NAME}" inside <see cref="Env"/>/<see cref="Headers"/> is resolved at session start; entries with unset variables are dropped.
