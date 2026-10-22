@@ -1,0 +1,156 @@
+# SpecEngine — protótipo do plano de orquestração
+
+Implementação de referência, fora da cadeia normativa, de
+`analises/plano-orquestrador-contexto-memoria-slm-scripts.md`. Não substitui
+`eng/orchestrator.ps1`, não escreve em `evidence/spec-status/` e não altera
+`eng/spec-index.json`. O diretório `.evo-run/` é ignorado pelo Git.
+
+## Build e testes
+
+```powershell
+dotnet restore SpecEngine.sln --locked-mode
+dotnet build SpecEngine.sln --no-restore
+dotnet test SpecEngine.sln --no-build --blame-hang --blame-hang-timeout 3m
+```
+
+## Componentes (seção do plano → arquivo)
+
+| Plano | Componente | Arquivo |
+|---|---|---|
+| §3, §6 | Máquina de estados, revisão independente, prova por hash de conteúdo, envelope por invocação | `src/SpecEngine/Engine.cs`, `Contracts.cs` |
+| §5 Recuperação | Journal append-only (intenção → resultado), cauda truncada descartada, `recovery.json` com operações não confirmadas reobservadas | `Storage.cs` |
+| §5 Continuidade | `progress.jsonl` (hash base/resultado, arquivos alterados, diagnósticos, hipóteses descartadas, próxima ação) | `Engine.cs` |
+| §6 | Ledger requisito → achado → evidência com chave estável e deduplicação | `Ledger.cs` |
+| §5 Memória | Catálogo persistente (`.spec-engine/memory.json`): agente só propõe; controlador valida hash de fonte; promoção só em DONE; lições exigem avaliação externa; `supersedes` | `Memory.cs` |
+| §5 Contexto | Pacote com seções obrigatórias (nunca truncadas) e memórias opcionais dentro do orçamento | `Memory.cs` (`ContextAssembler`) |
+| §10, §15 | Scripts com declaração (spec, ticket, finalidade, propriedade, perfil, capacidades), Docker sem rede, recibos, resultado em quatro estados | `Scripts.cs` |
+| §15 Code Mode | Broker com catálogo descobrível (`tools.search`, `tools.describe`), efeitos Read/Compute/Write, orçamento e redação de segredos | `ToolBroker.cs` |
+| §16 | Decisões tipadas (`decision.decide`, `decision.batch`: estado + perguntas nomeadas Binary/Choice/Ordinal), abstenção por pergunta, cache por identidade do modelo, métricas (macro-F1, Brier, p95, risco-cobertura), validação de split | `Decisions.cs`, `ToolBroker.cs` |
+| §16 + §9 | Servidor local de decisão iniciado e supervisionado pelo motor (`localDecision` no manifesto), Job Object com orçamento < 2.000.000.000 bytes, encerrado ao estourar | `Inference.cs` (`SupervisedDecisionServer`) |
+| Governança | Modelo e créditos por papel, promoção do reparador, orçamento global de créditos, analista com proposta de subspecs (aplicada só com `approve-split`), adendos de verificação do revisor/analista, pré-requisitos externos somente leitura | `Governance.cs` |
+| §7 | Avaliação offline de propostas de melhoria: chaves protegidas, só split de teste, regressões por caso | `Improvement.cs` |
+| §9 | Supervisor de inferência com orçamento de memória comprometida (Job Object no Windows) | `Inference.cs` |
+| §8 | Telemetria `ActivitySource`/`Meter` "SpecEngine" | `Telemetry.cs` |
+
+## CLI
+
+```text
+validate <manifest.json>
+status <manifest.json>
+run <manifest.json> <spec-id> <scope> [--no-web] [--decisions rules|http://127.0.0.1:PORT/decide] [--no-local-decision]
+run-all <manifest.json> <scope> [--from <spec-id>] [--to <spec-id>]
+journal <manifest.json> <spec-id>
+credits <manifest.json> <spec-id>
+addenda <manifest.json> <spec-id>
+approve-split <manifest.json> <spec-id>
+discard-split <manifest.json> <spec-id>
+memory list|search|promote <manifest.json> <spec-id|memory-id> [query|evaluation-ref]
+evaluate <rows.json>
+split-check <rows.json>
+compare <proposal.json> <baseline-rows.json> <candidate-rows.json> [policy.json]
+probe-inference [--budget BYTES] [--timeout S] [--stdin FILE] -- <exe> [args...]
+gpu
+```
+
+### Tentativas e Analyst
+
+`--unlimited-attempts` (`maxAttempts: 0`) desativa somente o limite de
+tentativas e exige `creditBudget` por spec. O Analyst tem orçamento separado:
+`maxAnalystRuns` (padrão 5) e `analystTunedAfter` (padrão 3). Com
+`analyzeEvery: 2`, consulta-se após as tentativas 2, 4, 6, 8 e 10; as três
+primeiras análises são normais e a quarta/quinta usam `analyst-tuned`. Após
+a tentativa 12, a próxima consulta bloqueia **antes** de uma sexta chamada.
+Não bloqueia imediatamente após a quinta: ainda há oportunidade de reparo.
+`maxAnalystRuns: 0` desativa as análises; `analyzeEvery: 0` desativa consultas
+periódicas, mantendo a consulta final quando esgotam tentativas limitadas.
+
+O contador `analystRuns` e `lastAnalyzedAttempt` persistem por spec e não são
+zerados ao retomar. `--max-analyst-runs N` e `--analyst-tuned-after N`
+sobrescrevem a política nesta execução, independentemente de `--unlimited-attempts`.
+Os créditos do Analyst também consomem `creditBudget`.
+
+O perfil tunado mantém o modelo/créditos do Analyst, mas exige investigar
+metadados históricos, comparar recomendações anteriores e diagnosticar
+impedimentos de permissões/configuração, em vez de apenas recomendar retentar.
+`orchestrator.describe` expõe regras efetivas, permissões, fontes protegidas,
+gates e limites. `runs.history` (paginação `skip`/`limit`, até 20 invocações)
+e `runs.inspect` (`executionId`) expõem apenas metadados da spec corrente,
+com redação de segredos: envelopes, resultados, progresso, diagnósticos,
+créditos, alvos e erros recorrentes de ferramentas. Não expõem transcripts
+nem dão acesso irrestrito ao estado. Histórico antigo sem duração/alvo não
+é inventado. Os perfis e a sequência da análise ficam no envelope e no log.
+
+`Analyst` pode retornar `Blocked` por impedimento demonstrado: a engine
+interrompe diretamente, sem fingir que todo problema operacional é lacuna
+normativa. Sem split, o resumo/próxima ação seguem para as próximas invocações.
+Findings também entram no ledger. Splits continuam exigindo aprovação humana.
+
+### Commit após conclusão técnica
+
+`writableRoots` aceita diretórios (incluindo seus descendentes) e caminhos
+exatos de arquivos, tanto no manifesto quanto na spec. Por exemplo, liberar
+`03-cli-e-persistencia.md` não libera outros arquivos da raiz nem nomes com
+o mesmo prefixo. A mesma regra vale para escrita e commit; arquivos de
+autoridade e inputs continuam protegidos, mesmo quando listados.
+
+`autoCommit: true` (ou `--auto-commit`; `--no-auto-commit` desativa) habilita
+commit automático **depois** de Pass do implementador/reparador, gates iniciais,
+revisão independente e gates finais. Não existe ferramenta Git livre para o
+agente. O padrão da engine é desativado; o manifesto V5 habilita explicitamente.
+
+O broker registra antes de cada `files.write` o arquivo, hash, repositório,
+HEAD e se estava limpo. Somente essas escritas, ainda idênticas às aprovadas,
+podem entrar no commit. Arquivo já modificado antes da primeira escrita,
+alteração concorrente, índice modificado no mesmo arquivo ou HEAD movido por
+outro processo **bloqueiam** o commit e impedem Done. Não se limpa nem reverte
+trabalho para contornar o bloqueio. Arquivos com alterações preexistentes de
+tentativas anteriores à habilitação não são adotados retroativamente.
+
+Há um commit por repositório: arquivos do submódulo são commitados nele;
+o gitlink no pai não é incluído automaticamente. `git commit --only` preserva
+staging alheio; arquivos novos usam intent-to-add. Hooks são isolados em um
+diretório vazio para não modificar conteúdo após os gates. Falha de identidade,
+assinatura, Git ou timeout é explícita: não há commit vazio/sucesso fictício.
+Nunca se executa push, amend, reset, stash ou limpeza.
+
+Recibos ficam em `.spec-engine/specs/<spec>/commits.json`, com eventos
+`CommitIntent`, `CommitCompleted`/`CommitFailed` e `CommitRecovered`. Escritas pendentes persistem
+em `owned-writes.json`; um commit interrompido antes do recibo é reconciliado
+pelo marcador `SpecEngine-Change` e pelo HEAD pai, sem duplicar o commit.
+Se um segundo repositório falhar, o primeiro commit permanece registrado;
+não há rollback entre repositórios. A mensagem inclui `Co-authored-by: Copilot`.
+
+## Inferência local de decisões (§16)
+
+Modelos locais **não** são papéis: implementador, revisor, reparador, arquiteto e
+analista continuam no Copilot SDK. O modelo local só responde às ferramentas
+`decision.decide` e `decision.batch` do broker, acessíveis a agentes e scripts
+Code Mode, e suas respostas nunca autorizam gates, permissões ou conclusão.
+Scores sem `calibrationVersion` são rebaixados para abstenção.
+
+```json
+"localDecision": {
+  "endpoint": "http://127.0.0.1:5005/decide",
+  "command": "python", "arguments": ["tools/d1_server.py", "--port", "5005"],
+  "budgetBytes": 2000000000, "startupSeconds": 120,
+  "model": { "modelId": "LiquidAI/d1-omni-600M", "weightsHash": "sha256:…", "quantization": "fp16", "runtime": "transformers", "template": "t1" }
+}
+```
+
+Com `command`, o `run` inicia o processo no diretório do workspace dentro de um
+Job Object, espera a porta aceitar conexão, monitora o pico de memória
+comprometida e encerra o servidor ao exceder `budgetBytes` ou ao final da spec;
+sem `command`, o endpoint loopback já precisa estar servido. Com `model`, as
+respostas são cacheadas em `.spec-engine/decision-cache/` por requisição,
+identidade do modelo e configuração. Servidor ausente ou encerrado resulta em
+abstenção (`modelId: "fallback"`), não em falha da spec. `--decisions` sobrepõe
+o manifesto e `--no-local-decision` desativa o backend. `probe-inference` mede
+um processo isolado antes de adotá-lo.
+
+## Limitações conhecidas
+
+- Scripts exigem Docker e `sandboxImage` fixada por digest; não há fallback sem isolamento.
+- Modelos foram baixados e medidos em `.evo-run/local-decisions/`: d1 GGUF F16/Q8, MiniLM ONNX int8 e Qwen GGUF Q8; resultados em `results/summary.json` desse experimento. Nenhum foi homologado ou calibrado. O d1 acertou os 36 casos curtos, mas falhou nos três stresses nativos com logs longos; isso impede tratar o smoke test como aceite do §9/§16. O protocolo `/v1/systemone` do runtime nativo ainda exige adaptação para `DecisionResult`, não basta apontar `localDecision.endpoint` para ele. As ferramentas `decision.*` só existem quando um motor é configurado e nunca autorizam gates.
+- O Job Object é atribuído após `Process.Start`; descendentes criados nessa janela escapam. Fora do Windows apenas o processo raiz é amostrado. VRAM não entra na medição.
+- Memórias são consultadas apenas na spec corrente; specs anteriores chegam pelo `handoff.md`.
+- Referências de evidência apontam para `.spec-engine/`; acesso arbitrário continua proibido. Analyst/Architect acessam somente os metadados estruturados da spec corrente via `runs.*`.

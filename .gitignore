@@ -1,0 +1,6 @@
+**/bin/
+**/obj/
+.spec-engine/
+TestResults/
+*.user
+**/tests/SpecEngine.Tests/TestResults
