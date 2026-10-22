@@ -10,7 +10,7 @@ public class HandoffTests
     [InlineData("")]
     [InlineData("null")]
     [InlineData("[]")]
-    [InlineData("[\  "## API pública\"]")]
+    [InlineData("[\"## API pública\"]")]
     public void ManifestLoadsOptionalHeadings(string property)
     {
         using var f = new Fixture();

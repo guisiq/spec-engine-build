@@ -4,7 +4,7 @@ public sealed record OwnedWrite(string Path, string Repository, string BaseHead,
     bool InitiallyClean, string ExecutionId, string? BeforeHash = null);
 public sealed record CommitReceipt(string Repository, string Commit, string[] Paths, DateTimeOffset At);
 
-/// <summary>Commits only broker-owned writes after review and final gates; never stages unrelated files or gitlinks.</summary>
+/// <summary>Commits only broker-owned writes after review and final gates; never stages unrelated files. When a write lands in a submodule, the resulting gitlink is propagated up to each superproject so the parent repository records the change too.</summary>
 public static class CompletionCommit
 {
     public const string WritesFile = "owned-writes.json";
@@ -66,6 +66,7 @@ public static class CompletionCommit
         // Preflight all repositories before the first commit; failures never discard earlier work.
         foreach (var batch in batches) await CheckAsync(m, batch, spec.Id, ct);
         var receipts = (store.Read<CommitReceipt[]>(spec.Id, ReceiptsFile) ?? []).ToList();
+        var committedRepos = new List<string>();
         foreach (var batch in batches)
         {
             var repo = batch[0].Repository;
@@ -97,6 +98,7 @@ public static class CompletionCommit
                 if (receipts.All(r => r.Commit != head || !SamePath(r.Repository, repo))) receipts.Add(receipt);
                 store.Write(spec.Id, ReceiptsFile, receipts.ToArray());
                 store.Event(executionId, "CommitCompleted", receipt, spec.Id);
+                if (head != batch[0].BaseHead) committedRepos.Add(repo);
             }
             catch (Exception ex)
             {
@@ -104,6 +106,10 @@ public static class CompletionCommit
                 throw;
             }
         }
+        // Propagate submodule gitlinks only after every batch is committed, so a parent-repo batch
+        // is never reconciled against a HEAD that gitlink propagation moved mid-flight. Deepest first.
+        foreach (var r in committedRepos.Distinct().OrderByDescending(p => p.Length))
+            await PropagateGitlinkAsync(store, r, spec.Id, executionId, ct);
         store.Write(spec.Id, WritesFile, Array.Empty<OwnedWrite>());
         return receipts.ToArray();
     }
@@ -153,6 +159,34 @@ public static class CompletionCommit
                 throw new InvalidOperationException("Índice já contém alterações neste arquivo; commit recusado: " + write.Path);
         }
         return head;
+    }
+
+    /// <summary>After a submodule commit, records the updated gitlink in each enclosing superproject so the parent repository is not left with a dirty pointer.</summary>
+    private static async Task PropagateGitlinkAsync(Store store, string repo, string spec, string executionId, CancellationToken ct)
+    {
+        var child = repo;
+        while (true)
+        {
+            var super = await GitAsync(child, ["rev-parse", "--show-superproject-working-tree"], ct);
+            if (string.IsNullOrEmpty(super)) return;
+            super = Path.GetFullPath(super);
+            var relative = Path.GetRelativePath(super, child).Replace('\\', '/');
+            var status = await GitAsync(super, ["status", "--porcelain=v1", "--", relative], ct);
+            if (status.Length == 0) { child = super; continue; }
+            var staged = await GitAsync(super, ["diff", "--cached", "--name-only", "--", relative], ct);
+            if (staged.Length > 0)
+                throw new InvalidOperationException("Índice do superprojeto já contém o gitlink; commit recusado: " + relative);
+            var hooks = Path.Combine(store.Root, "empty-commit-hooks");
+            Directory.CreateDirectory(hooks);
+            if (Directory.EnumerateFileSystemEntries(hooks).Any())
+                throw new InvalidOperationException("Diretório isolado de hooks não está vazio.");
+            await GitAsync(super, ["add", "--", relative], ct);
+            await GitAsync(super, ["-c", "core.hooksPath=" + hooks, "commit", "--only", "-m",
+                $"SpecEngine: {spec} (submódulo {relative})\n\nCo-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>", "--", relative], ct);
+            var head = await GitAsync(super, ["rev-parse", "HEAD"], ct);
+            store.Event(executionId, "GitlinkCommitted", new { superproject = super, submodule = relative, commit = head }, spec);
+            child = super;
+        }
     }
 
     private static string Marker(string spec, OwnedWrite[] batch) =>

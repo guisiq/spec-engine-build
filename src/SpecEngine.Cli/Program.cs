@@ -71,7 +71,7 @@ try
         case "validate": Console.WriteLine("Manifesto válido. Nenhum agente executado."); return 0;
         case "probe-mcp": Console.WriteLine(Json.Encode(await CopilotRunner.ProbeMcpAsync(manifest, shutdown.Token))); return 0;
         case "loop-status":
-            Console.WriteLine(Json.Encode(new { loop = LoopPlanner.State(new Store(manifest.Workspace)), manifest.Loop })); return 0;
+            Console.WriteLine(Json.Encode(new { state = LoopPlanner.State(new Store(manifest.Workspace)), settings = manifest.Loop })); return 0;
         case "discard-split" when args.Length == 3: SplitPlanner.Discard(manifest, args[2]); Console.WriteLine("Proposta descartada."); return 0;
         case "credits" when args.Length == 3:
         {

@@ -346,7 +346,7 @@ public class AnalystAndCommitTests
     }
 
     [Fact]
-    public async Task NestedRepositoryCommitsDoNotStageParentGitlink()
+    public async Task NestedRepositoryCommitsPropagateParentGitlink()
     {
         using var f = new Fixture();
         using var source = new Fixture();
@@ -364,9 +364,11 @@ public class AnalystAndCommitTests
         var commits = await CompletionCommit.ApplyAsync(m, m.Specs[0], store, "run", default);
         Assert.Equal(2, commits.Length);
         Assert.Empty((await GitAsync(f.Root, "diff", "--cached", "--name-only")).Trim());
-        Assert.Contains("product", await GitAsync(f.Root, "diff", "--name-only"));
+        Assert.DoesNotContain("product", await GitAsync(f.Root, "diff", "--name-only"));
         Assert.Equal("src/base.cs", (await GitAsync(product, "show", "--format=", "--name-only", "HEAD")).Trim());
-        Assert.Equal("src/root.cs", (await GitAsync(f.Root, "show", "--format=", "--name-only", "HEAD")).Trim());
+        var parentLog = await GitAsync(f.Root, "log", "--format=", "--name-only", "-3");
+        Assert.Contains("product", parentLog);
+        Assert.Contains("src/root.cs", parentLog);
     }
 
     private sealed class CountingVerifier(Func<int> exit) : IVerifier
