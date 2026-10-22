@@ -10,7 +10,15 @@ public static class Json
     public static string Encode<T>(T value) => JsonSerializer.Serialize(value, Options);
     public static T Decode<T>(string value) => JsonSerializer.Deserialize<T>(value, Options) ?? throw new InvalidDataException("JSON vazio.");
 }
-public enum Phase { Pending, Implementing, Verifying, Reviewing, FinalVerification, Done, Blocked }
+public enum Phase { 
+    Pending,
+    Implementing, 
+    Verifying, 
+    Reviewing, 
+    FinalVerification, 
+    Done, 
+    Blocked 
+}
 public enum Role { Implementer, Repairer, Reviewer, Architect, Analyst }
 public enum Verdict { Pass, Repair, Blocked }
 public sealed record Criterion(string Id, string Description, string[] VerifyIds);
