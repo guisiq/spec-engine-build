@@ -67,6 +67,33 @@
   .hbar { display:inline-block; height:8px; background:var(--acc); border-radius:2px; vertical-align:middle; }
   pre { white-space:pre-wrap; max-height:320px; overflow:auto; background:#0b1222; padding:8px; border-radius:6px; margin:4px 0; }
   .grid2 { display:grid; grid-template-columns: repeat(auto-fit, minmax(480px, 1fr)); gap:14px; }
+  /* Linha do tempo (waterfall com eixo) */
+  .wf2 { max-width:1100px; font-size:12.5px; }
+  .wf2 .wfaxis { position:relative; height:16px; margin:2px 0 6px 372px; border-bottom:1px solid var(--line); }
+  .wf2 .wfaxis .tk { position:absolute; transform:translateX(-50%); color:var(--mut); font-size:10px; font-variant-numeric:tabular-nums; white-space:nowrap; }
+  .wf2 .wfrows { display:flex; flex-direction:column; }
+  .wf2 .wfrow { display:flex; align-items:center; gap:8px; padding:2px 4px; border-radius:4px; }
+  .wf2 .wfrow:hover { background:#1b2a4a; }
+  .wf2 .wfrow .ic { color:var(--mut); }
+  .wf2 .wfrow.Write .ic { color:var(--write); } .wf2 .wfrow.Read .ic { color:var(--read); } .wf2 .wfrow.Submit .ic { color:var(--submit); }
+  .wf2 .wfrow.Compute .ic { color:var(--compute); } .wf2 .wfrow.Meta .ic, .wf2 .wfrow.Web .ic { color:var(--meta); } .wf2 .wfrow.LLM .ic { color:var(--llm); }
+  .wf2 .wfrow.fail .ic { color:var(--bad); }
+  .wf2 .wflabel { flex:0 0 300px; max-width:300px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .wf2 .wfdur { flex:0 0 56px; text-align:right; color:var(--mut); font-variant-numeric:tabular-nums; }
+  .wf2 .wftrack { position:relative; flex:1; height:12px; background:var(--think); border-radius:3px; overflow:hidden; }
+  .wf2 .wftrack span { position:absolute; top:0; bottom:0; min-width:2px; border-radius:3px; }
+  .wf2 .wftrack span.Read { background:var(--read); } .wf2 .wftrack span.Write { background:var(--write); } .wf2 .wftrack span.Compute { background:var(--compute); }
+  .wf2 .wftrack span.Submit { background:var(--submit); } .wf2 .wftrack span.Meta, .wf2 .wftrack span.Web { background:var(--meta); } .wf2 .wftrack span.LLM { background:var(--llm); }
+  .wf2 .wftrack span.msg { background:var(--acc); } .wf2 .wftrack span.ev { background:var(--warn); } .wf2 .wftrack span.fail { background:var(--bad); outline:1px solid var(--bad); }
+  /* Raciocínio */
+  .reason-head { margin:4px 0 8px; }
+  .reason-item { margin:6px 0; border-left:2px solid var(--llm); }
+  .reason-item > summary { display:flex; align-items:center; gap:8px; padding:4px 8px; list-style:none; }
+  .reason-item > summary::-webkit-details-marker { display:none; }
+  .reason-item > summary:hover { background:#1b2a4a; }
+  .reason-item .ic { color:var(--llm); } .reason-item .txt { flex:1; min-width:0; }
+  .reason-item .no-reason { padding:4px 10px; }
+  .reason-item .thought { border-left:3px solid var(--llm); padding:4px 10px; color:#cbd5e1; font-style:italic; margin:2px 0 6px; }
 </style>
 </head>
 <body>
@@ -291,6 +318,37 @@ function describeTool(c) {
   return { ic:IC.tool, html:`Chamou ${chip(c.name)}${c.target ? " " + chip(base(c.target), c.target) : ""}` };
 }
 
+function timelineView(a, timeline) {
+  const span = Math.max(1, (Number.isFinite(a.end) ? a.end : a.lastEvent) - a.start);
+  const pos = (s, e) => `left:${(100 * (s - a.start) / span).toFixed(3)}%;width:${(100 * Math.max(span * 0.004, (e - s) || 0) / span).toFixed(3)}%`;
+  const ticks = [0, 1, 2, 3, 4, 5, 6].map(i => `<span class="tk" style="left:${(i / 6 * 100).toFixed(2)}%">+${dur(span * i / 6)}</span>`).join("");
+  const info = x => {
+    if (x.kind === "tool") { const d = describeTool(x.c); return { ic:d.ic, cls:esc(x.c.effect || "") + (x.c.status === "falhou" ? " fail" : ""), bar:(x.c.effect || "") + (x.c.status === "falhou" ? " fail" : ""), txt:d.html, plain:`${x.c.name} ${x.c.target ?? ""}`, ms:x.c.ms, s:x.c.start, e:x.c.end }; }
+    if (x.kind === "llm") { const l = x.l; return { ic:IC.cpu, cls:"LLM", bar:"LLM", txt:`${esc(l.model)} <span class="muted">· ${k(l.input)} in · ${k(l.output)} out${l.reasoning ? ` · ${k(l.reasoning)} raciocínio` : ""} · TTFT ${dur(l.ttft)}</span>`, plain:`${l.model} ${dur(l.ms)}`, ms:l.ms, s:l.start, e:l.end }; }
+    if (x.kind === "user") return { ic:IC.user, cls:"Meta", bar:"msg", txt:`Prompt da engine <span class="muted">· ${k(x.m.text.length)} chars</span>`, plain:"prompt", ms:0, s:x.at, e:x.at };
+    if (x.kind === "assistant") return { ic:IC.ai, cls:"Meta", bar:"msg", txt:`<span class="muted">${esc((x.m.text || "").slice(0, 90))}</span>`, plain:"mensagem", ms:0, s:x.at, e:x.at };
+    return { ic:IC.warn, cls:"fail", bar:"ev", txt:`<span class="warn">${esc(x.o.type)}</span>`, plain:x.o.type, ms:0, s:x.at, e:x.at };
+  };
+  const rows = timeline.map(x => {
+    const L = info(x); const e = Number.isFinite(L.e) ? L.e : L.s;
+    return `<div class="wfrow ${L.cls}" title="+${dur(L.s - a.start)}${L.ms ? ` · ${dur(L.ms)}` : ""} — ${esc(L.plain)}">${L.ic}<span class="wflabel">${L.txt}</span><span class="wfdur">${L.ms ? dur(L.ms) : ""}</span><div class="wftrack"><span class="${L.bar}" style="${pos(L.s, e)}"></span></div></div>`;
+  }).join("");
+  return `<div class="wfaxis">${ticks}</div><div class="wfrows">${rows || '<p class="muted">Sem eventos.</p>'}</div>`;
+}
+
+function reasonView(a) {
+  if (!a.llm || !a.llm.length) return '<p class="muted">Sem requisições ao LLM registradas (sessão Copilot ausente para este agente).</p>';
+  const withR = a.llm.filter(l => l.thought).length;
+  const totR = a.llm.reduce((x, l) => x + (l.reasoning || 0), 0);
+  const head = `<div class="reason-head muted">${a.llm.length} requisições · ${withR} com resumo de raciocínio exposto · ${num(totR, 0)} tokens de raciocínio no total</div>`;
+  const rows = a.llm.map((l, i) => {
+    const gen = Math.max(0, (l.ms || 0) - (l.ttft || 0));
+    return `<details class="reason-item"${l.thought ? " open" : ""}><summary>${IC.cpu}<span class="txt">req ${i} · <b>${dur(l.ms)}</b> <span class="muted">· TTFT ${dur(l.ttft)} · geração ${dur(gen)} · ${k(l.input)} in · ${k(l.output)} out · ${k(l.reasoning)} raciocínio</span></span>${l.produced?.length ? `<span class="muted">→ ${esc(l.produced.join(", "))}</span>` : ""}</summary>
+      ${l.thought ? `<div class="md thought">${md(l.thought)}</div>` : `<div class="muted no-reason">O provedor não devolveu resumo de raciocínio nesta requisição${l.reasoning ? ` (gerou ${num(l.reasoning, 0)} tokens de raciocínio internos, não expostos pela API)` : ""}.</div>`}</details>`;
+  }).join("");
+  return head + rows;
+}
+
 function conversation(a, timeline) {
   const html = [];
   for (const x of timeline) {
@@ -390,15 +448,19 @@ function render() {
       <div class="muted">Requisições ao LLM</div>
       <div class="bar">${a.llm.map(l => `<span class="LLM" title="${esc(l.model)} · ${dur(l.ms)} · TTFT ${dur(l.ttft)} · in ${l.input} / out ${l.output}" style="${pos(l.start, l.end)}"></span>`).join("")}</div>
       <div class="legend muted"><span><i style="background:var(--read)"></i>Read</span><span><i style="background:var(--write)"></i>Write</span><span><i style="background:var(--compute)"></i>Compute/script</span><span><i style="background:var(--submit)"></i>submit</span><span><i style="background:var(--meta)"></i>catálogo/web</span><span><i style="background:var(--llm)"></i>LLM</span><span><i style="background:var(--bad)"></i>falhou</span></div>
-      <div class="tabs"><button data-v="conv" class="${view === "conv" ? "on" : ""}">Conversa</button><button data-v="table" class="${view === "table" ? "on" : ""}">Tabela</button>
+      <div class="tabs"><button data-v="conv" class="${view === "conv" ? "on" : ""}">Conversa</button><button data-v="timeline" class="${view === "timeline" ? "on" : ""}">Linha do tempo</button><button data-v="reason" class="${view === "reason" ? "on" : ""}">Raciocínio</button><button data-v="table" class="${view === "table" ? "on" : ""}">Tabela</button>
         <label class="muted"><input type="checkbox" id="showLlm" ${showLlm ? "checked" : ""}> requisições LLM</label>
         <button id="expandAll">expandir/recolher tudo</button></div>
       <div id="conv" class="conv" ${view === "conv" ? "" : "hidden"}></div>
+      <div id="timeline" class="wf2" ${view === "timeline" ? "" : "hidden"}></div>
+      <div id="reason" class="conv" ${view === "reason" ? "" : "hidden"}></div>
       <table id="calls" ${view === "table" ? "" : "hidden"}></table>`;
     det.querySelectorAll(".tabs button[data-v]").forEach(b => b.onclick = () => { view = b.dataset.v; localStorage.setItem("specReportView", view); render(); });
     $("#showLlm").onchange = e => { showLlm = e.target.checked; localStorage.setItem("specReportLlm", showLlm ? "1" : "0"); render(); };
-    $("#expandAll").onclick = () => { const ds = [...det.querySelectorAll("#conv details")]; const open = !ds.some(d => d.open); ds.forEach(d => d.open = open); };
+    $("#expandAll").onclick = () => { const ds = [...det.querySelectorAll("#conv details, #reason details")]; const open = !ds.some(d => d.open); ds.forEach(d => d.open = open); };
     if (view === "conv") $("#conv").innerHTML = conversation(a, timeline);
+    if (view === "timeline") $("#timeline").innerHTML = timelineView(a, timeline);
+    if (view === "reason") $("#reason").innerHTML = reasonView(a);
     let n = 0;
     const rows = timeline.map(x => {
       if (x.kind === "tool") { const c = x.c; return { ...c, n:++n, type:"ferramenta", label:c.name, ms:c.ms,
