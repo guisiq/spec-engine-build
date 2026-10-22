@@ -58,7 +58,15 @@ public static class CompletionCommit
                     throw new UnauthorizedAccessException("Commit fora das permissões da spec: " + write.Path);
                 if (write.BaseHash == write.Hash) continue;
                 if (!write.InitiallyClean)
-                    throw new InvalidOperationException("Commit recusado: arquivo já continha alterações antes da primeira escrita da engine: " + write.Path);
+                {
+                    // Dirtiness recorded before the first engine write may since have been committed by a human.
+                    // If Git now shows no pending diff for the path, the content is already in history: nothing to commit.
+                    var rel = Path.GetRelativePath(write.Repository, full);
+                    var pending = await GitAsync(write.Repository, ["status", "--porcelain=v1", "--untracked-files=all", "--", rel], ct);
+                    if (pending.Length > 0)
+                        throw new InvalidOperationException("Commit recusado: arquivo já continha alterações antes da primeira escrita da engine: " + write.Path);
+                    continue;
+                }
                 changed.Add(write);
             }
             if (changed.Count > 0) batches.Add(changed.OrderBy(w => w.Path, StringComparer.Ordinal).ToArray());
