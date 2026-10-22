@@ -75,30 +75,27 @@ public static class CompletionCommit
             store.Event(executionId, "CommitIntent", new { repository = repo, paths, marker }, spec.Id);
             try
             {
-                var head = await CheckAsync(m, batch, spec.Id, ct);
-                if (head == batch[0].BaseHead)
+                await CheckAsync(m, batch, spec.Id, ct);
+                var dirty = await GitAsync(repo, ["status", "--porcelain=v1", "--untracked-files=all", "--", .. paths], ct);
+                if (dirty.Length == 0)
                 {
-                    var dirty = await GitAsync(repo, ["status", "--porcelain=v1", "--untracked-files=all", "--", .. paths], ct);
-                    if (dirty.Length == 0)
-                    {
-                        store.Event(executionId, "CommitUnchanged", new { repository = repo, paths, reason = "Sem diferença Git após normalização; nenhum commit vazio criado." }, spec.Id);
-                        continue;
-                    }
-                    // Intent-to-add allows --only to include new files without staging their contents.
-                    await GitAsync(repo, ["add", "--intent-to-add", "--", .. paths], ct);
-                    var hooks = Path.Combine(store.Root, "empty-commit-hooks");
-                    Directory.CreateDirectory(hooks);
-                    if (Directory.EnumerateFileSystemEntries(hooks).Any())
-                        throw new InvalidOperationException("Diretório isolado de hooks não está vazio.");
-                    await GitAsync(repo, ["-c", "core.hooksPath=" + hooks, "commit", "--only", "-m",
-                        $"SpecEngine: {spec.Id}\n\n{marker}\n\nCo-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>", "--", .. paths], ct);
-                    head = await GitAsync(repo, ["rev-parse", "HEAD"], ct);
+                    store.Event(executionId, "CommitUnchanged", new { repository = repo, paths, reason = "Sem diferença Git após normalização; nenhum commit vazio criado." }, spec.Id);
+                    continue;
                 }
+                // Intent-to-add allows --only to include new files without staging their contents.
+                await GitAsync(repo, ["add", "--intent-to-add", "--", .. paths], ct);
+                var hooks = Path.Combine(store.Root, "empty-commit-hooks");
+                Directory.CreateDirectory(hooks);
+                if (Directory.EnumerateFileSystemEntries(hooks).Any())
+                    throw new InvalidOperationException("Diretório isolado de hooks não está vazio.");
+                await GitAsync(repo, ["-c", "core.hooksPath=" + hooks, "commit", "--only", "-m",
+                    $"SpecEngine: {spec.Id}\n\n{marker}\n\nCo-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>", "--", .. paths], ct);
+                var head = await GitAsync(repo, ["rev-parse", "HEAD"], ct);
                 var receipt = new CommitReceipt(repo, head, batch.Select(w => w.Path).ToArray(), DateTimeOffset.UtcNow);
                 if (receipts.All(r => r.Commit != head || !SamePath(r.Repository, repo))) receipts.Add(receipt);
                 store.Write(spec.Id, ReceiptsFile, receipts.ToArray());
                 store.Event(executionId, "CommitCompleted", receipt, spec.Id);
-                if (head != batch[0].BaseHead) committedRepos.Add(repo);
+                committedRepos.Add(repo);
             }
             catch (Exception ex)
             {
@@ -122,9 +119,10 @@ public static class CompletionCommit
             var head = await GitAsync(group.Key, ["rev-parse", "HEAD"], ct);
             if (group.All(w => w.BaseHead == head)) continue;
             var batch = group.Where(w => w.BaseHash != w.Hash).OrderBy(w => w.Path, StringComparer.Ordinal).ToArray();
-            if (batch.Length == 0)
-                throw new InvalidOperationException("HEAD mudou fora desta execução; reconciliação recusada em " + group.Key);
-            head = await CheckAsync(m, batch, spec.Id, ct);
+            if (batch.Length == 0) continue;
+            // Recover only a commit that carries this batch's marker; otherwise the commit loop handles the writes.
+            var message = await GitAsync(group.Key, ["log", "-1", "--format=%B"], ct);
+            if (!message.Split('\n').Contains(Marker(spec.Id, batch))) continue;
             var receipts = store.Read<CommitReceipt[]>(spec.Id, ReceiptsFile) ?? [];
             var receipt = new CommitReceipt(group.Key, head, batch.Select(w => w.Path).ToArray(), DateTimeOffset.UtcNow);
             if (receipts.All(r => r.Commit != head || !SamePath(r.Repository, group.Key)))
@@ -140,14 +138,6 @@ public static class CompletionCommit
     {
         var repo = batch[0].Repository;
         var head = await GitAsync(repo, ["rev-parse", "HEAD"], ct);
-        if (batch.Any(w => w.BaseHead != head))
-        {
-            // Reconcile a crash after git commit but before its receipt was persisted.
-            var parent = await GitAsync(repo, ["rev-parse", "HEAD^"], ct);
-            var message = await GitAsync(repo, ["log", "-1", "--format=%B"], ct);
-            if (batch.Any(w => w.BaseHead != parent) || !message.Split('\n').Contains(Marker(spec, batch)))
-                throw new InvalidOperationException("HEAD mudou fora desta execução; commit recusado em " + repo);
-        }
         foreach (var write in batch)
         {
             var full = Paths.Inside(m.Workspace, write.Path);
