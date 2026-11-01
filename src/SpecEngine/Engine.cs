@@ -28,7 +28,7 @@ public sealed class Engine(IAgentRunner agents, IVerifier verifier, ILocalDecisi
         foreach (var c in m.Verification)
             if (string.IsNullOrWhiteSpace(c.FileName) || c.TimeoutSeconds < 1) throw new InvalidDataException("Comando inválido.");
         foreach (var file in m.AuthorityFiles) if (!File.Exists(Paths.Inside(m.Workspace, file))) throw new FileNotFoundException(file);
-        RolePolicy.Validate(m); ExternalGate.Validate(m); ValidateLocalDecision(m.LocalDecision); McpPolicy.Validate(m);
+        RolePolicy.Validate(m); SpecProfilePolicy.Validate(m); ExternalGate.Validate(m); ValidateLocalDecision(m.LocalDecision); McpPolicy.Validate(m);
         var external = (m.ExternalPrerequisites ?? []).Select(e => e.SpecId).ToHashSet();
         string? previous = null;
         foreach (var spec in m.Specs)
@@ -79,6 +79,7 @@ public sealed class Engine(IAgentRunner agents, IVerifier verifier, ILocalDecisi
             ?? throw new InvalidOperationException("Spec não declarada no manifesto: " + specId);
         if (spec.Scope != scope) throw new InvalidOperationException("Scope explícito incompatível com a spec.");
         var manifestHash = ContractHash(m, spec);
+        m = SpecProfilePolicy.For(m, spec.Id);
         foreach (var dep in spec.Dependencies)
         {
             if (ExternalGate.Find(m, dep) is { } external) { ExternalGate.Check(m, external); continue; }

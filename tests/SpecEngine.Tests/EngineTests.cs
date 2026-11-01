@@ -86,6 +86,25 @@ public class EngineTests
                     .CallAsync("files.write", Json.Encode(new { path = files[0], content = "forbidden" }), default));
     }
 
+    [Fact] public async Task ProfileAuthorityWritesReleaseOnlyListedAuthorityFilesForProfileSpecs()
+    {
+        using var f = new Fixture();
+        var spec = f.Manifest.Specs[0];
+        var m = f.Manifest with { SpecProfiles = new() { ["replanejamento"] = new([spec.Id], AuthorityWrites: ["authority.md"]) } };
+        Engine.Validate(m);
+        await new ToolBroker(m, spec, Role.Implementer, new Store(f.Root), "impl")
+            .CallAsync("files.write", Json.Encode(new { path = "authority.md", content = "emenda" }), default);
+        Assert.Equal("emenda", File.ReadAllText(Path.Combine(f.Root, "authority.md")));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => new ToolBroker(m, spec, Role.Implementer, new Store(f.Root), "impl")
+            .CallAsync("files.write", Json.Encode(new { path = "spec.md", content = "x" }), default));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => new ToolBroker(m, spec with { Id = "002" }, Role.Implementer, new Store(f.Root), "other")
+            .CallAsync("files.write", Json.Encode(new { path = "authority.md", content = "x" }), default));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => new ToolBroker(m, spec, Role.Reviewer, new Store(f.Root), "rev")
+            .CallAsync("files.write", Json.Encode(new { path = "authority.md", content = "x" }), default));
+        Assert.Equal(Engine.ContractHash(f.Manifest, spec), Engine.ContractHash(m, spec));
+        Assert.Throws<InvalidDataException>(() => Engine.Validate(m with { SpecProfiles = new() { ["x"] = new([spec.Id], AuthorityWrites: ["spec.md"]) } }));
+    }
+
     [Fact] public async Task SequencePlansDependenciesFirstAndSkipsDoneSpecs()
     {
         using var f = new Fixture(); var b = f.Manifest; var c = b.Specs[0];

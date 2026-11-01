@@ -54,6 +54,56 @@ public static class RolePolicy
 
 public sealed class CreditBudgetExceededException(string message) : Exception(message);
 
+/// <summary>Validation and application of <see cref="SpecProfile"/> overrides.</summary>
+public static class SpecProfilePolicy
+{
+    public static SpecProfile? Find(Manifest m, string specId) =>
+        m.SpecProfiles?.Values.FirstOrDefault(p => p.Specs.Contains(specId, StringComparer.Ordinal));
+
+    /// <summary>Effective manifest for one spec: profile roles replace same-role entries; budgets are overridden when set.</summary>
+    public static Manifest For(Manifest m, string specId) => Find(m, specId) is { } p
+        ? m with { Roles = Merge(m.Roles, p.Roles), ContextChars = p.ContextChars ?? m.ContextChars, MaxToolCalls = p.MaxToolCalls ?? m.MaxToolCalls }
+        : m;
+
+    /// <summary>Authority files this spec's profile may edit (empty when none).</summary>
+    public static string[] AuthorityWrites(Manifest m, string specId) => Find(m, specId)?.AuthorityWrites ?? [];
+
+    /// <summary>Authority files and spec inputs are protected, except authority files released to this spec by its profile.</summary>
+    public static bool IsProtected(Manifest m, SpecDefinition spec, string fullPath)
+    {
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        bool Same(string p) => Paths.Inside(m.Workspace, p).Equals(fullPath, comparison);
+        if (m.Specs.SelectMany(s => s.Inputs).Any(Same)) return true;
+        return m.AuthorityFiles.Any(Same) && !AuthorityWrites(m, spec.Id).Any(Same);
+    }
+
+    private static RoleSettings[]? Merge(RoleSettings[]? roles, RoleSettings[]? overrides) => overrides is { Length: > 0 }
+        ? (roles ?? []).Where(r => overrides.All(o => o.Role != r.Role)).Concat(overrides).ToArray()
+        : roles;
+
+    public static void Validate(Manifest m)
+    {
+        var assigned = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var (name, p) in m.SpecProfiles ?? [])
+        {
+            Paths.Id(name);
+            if (p.Specs is null || p.Roles is null && p.ContextChars is null && p.MaxToolCalls is null && p.AuthorityWrites is null)
+                throw new InvalidDataException($"specProfiles.{name}: specs e ao menos uma substituição (roles, contextChars, maxToolCalls, authorityWrites) são obrigatórios.");
+            if (p.ContextChars is < 1024 || p.MaxToolCalls is < 1 or > 10000)
+                throw new InvalidDataException($"specProfiles.{name}: contextChars >= 1024 e maxToolCalls 1..10000.");
+            foreach (var file in p.AuthorityWrites ?? [])
+                if (!m.AuthorityFiles.Contains(file, StringComparer.Ordinal))
+                    throw new InvalidDataException($"specProfiles.{name}: authorityWrites só aceita caminhos de authorityFiles: {file}.");
+            foreach (var spec in p.Specs)
+            {
+                if (!m.Specs.Any(s => s.Id == spec)) throw new InvalidDataException($"specProfiles.{name}: spec desconhecida {spec}.");
+                if (!assigned.Add(spec)) throw new InvalidDataException($"specProfiles: spec {spec} em mais de um perfil.");
+            }
+            RolePolicy.Validate(m with { Roles = Merge(m.Roles, p.Roles) });
+        }
+    }
+}
+
 /// <summary>Append-only record of AI credits per invocation; unknown usage is charged at the role limit (conservative).</summary>
 public static class CreditLedger
 {

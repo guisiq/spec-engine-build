@@ -40,7 +40,16 @@ public sealed record Manifest(string Workspace, string[] AuthorityFiles, SpecDef
     string? RepairPromotionModel = null, int RepairPromotionAfter = 0, ExternalPrerequisite[]? ExternalPrerequisites = null,
     string[]? SnapshotExclude = null, int AddendumTimeoutSeconds = 600, int MaxToolCalls = 100, LocalDecisionSettings? LocalDecision = null,
     int AnalystTunedAfter = 3, bool AutoCommit = false, Dictionary<string, McpServerSettings>? McpServers = null, LoopSettings? Loop = null,
-    string[]? HandoffHeadings = null);
+    string[]? HandoffHeadings = null, Dictionary<string, SpecProfile>? SpecProfiles = null);
+/// <summary>
+/// Operational overrides applied only to the listed specs (for example a large-context model for analysis-heavy specs).
+/// <see cref="Roles"/> replace the manifest entries of the same role; fallbacks and escalation then work as usual.
+/// Kept outside <see cref="SpecDefinition"/> so completion proofs (<c>ContractHash</c>) do not change.
+/// <see cref="AuthorityWrites"/> lists authority files (exact paths from <c>authorityFiles</c>) that only these specs may edit;
+/// they stay in every prompt as normative sources. Spec inputs are never writable.
+/// </summary>
+public sealed record SpecProfile(string[] Specs, RoleSettings[]? Roles = null, int? ContextChars = null, int? MaxToolCalls = null,
+    string[]? AuthorityWrites = null);
 /// <summary>
 /// MCP server exposed to agent sessions when web research is enabled. <see cref="Tools"/> is an explicit allowlist.
 /// "${env:NAME}" inside <see cref="Env"/>/<see cref="Headers"/> is resolved at session start; entries with unset variables are dropped.
@@ -54,8 +63,12 @@ public sealed record McpServerSettings(string Type, string[] Tools, string? Comm
 public sealed record LoopSettings(string Scope, string IdPrefix, string ProposalFile, string SpecRoot, string AnalysisTemplate,
     string[] CommonInputs, string[] VerifyIds, string[] AnalysisAcceptance, int MaxIterations = 20, LoopDecision[]? ApprovalRequiredFor = null);
 public enum LoopDecision { Deepen, ScaleUp, Pivot, RefuteBranch, Stop }
-public sealed record LoopSpecProposal(string Slug, string Title, string Goal, string[] Scope, string[] OutOfScope, string[] Tasks, string[] Acceptance);
-public sealed record LoopProposal(int Iteration, LoopDecision Decision, string Rationale, string[] Evidence, LoopSpecProposal[] Specs, string[]? CarryForward = null);
+/// <param name="Profile">Optional name of a manifest <c>specProfiles</c> entry the created spec joins.</param>
+public sealed record LoopSpecProposal(string Slug, string Title, string Goal, string[] Scope, string[] OutOfScope, string[] Tasks, string[] Acceptance,
+    string? Profile = null);
+/// <param name="AnalysisProfile">Optional <c>specProfiles</c> entry for the iteration's analysis spec.</param>
+public sealed record LoopProposal(int Iteration, LoopDecision Decision, string Rationale, string[] Evidence, LoopSpecProposal[] Specs, string[]? CarryForward = null,
+    string? AnalysisProfile = null);
 public sealed record LoopState(int Iteration, string? AppliedProposalHash, string? PendingProposalHash, string[] SpecIds, string Message, DateTimeOffset At);
 /// <summary>
 /// Local typed-decision backend (plan §16). Not an agent role: it backs only the <c>decision.*</c> broker tools.

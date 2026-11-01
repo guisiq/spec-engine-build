@@ -9,7 +9,7 @@ public static class Paths
     public static bool IsWritable(Manifest manifest, SpecDefinition spec, string fullPath)
     {
         var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-        return manifest.WritableRoots.Concat(spec.WritableRoots ?? []).Any(relative =>
+        return manifest.WritableRoots.Concat(spec.WritableRoots ?? []).Concat(SpecProfilePolicy.AuthorityWrites(manifest, spec.Id)).Any(relative =>
         {
             var root = Inside(manifest.Workspace, relative).TrimEnd(Path.DirectorySeparatorChar);
             return fullPath.Equals(root, comparison)

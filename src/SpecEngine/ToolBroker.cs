@@ -198,10 +198,9 @@ public sealed class ToolBroker(Manifest manifest, SpecDefinition spec, Role role
         if (name == "files.write")
         {
             if (role is not (Role.Implementer or Role.Repairer)) throw new UnauthorizedAccessException("Papel somente leitura.");
-            var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
             if (!Paths.IsWritable(manifest, spec, full))
                 throw new UnauthorizedAccessException("Escrita fora das raízes autorizadas.");
-            if (manifest.AuthorityFiles.Concat(manifest.Specs.SelectMany(s => s.Inputs)).Any(p => Paths.Inside(manifest.Workspace, p).Equals(full, comparison)))
+            if (SpecProfilePolicy.IsProtected(manifest, spec, full))
                 throw new UnauthorizedAccessException("Fonte normativa protegida.");
             var content = args.GetProperty("content").GetString()!;
             if (content.Length > 128000) throw new InvalidDataException("Escrita excede orçamento.");

@@ -54,7 +54,7 @@ public static class CompletionCommit
                 if (!SamePath(await RepositoryAsync(full, ct), write.Repository))
                     throw new InvalidOperationException("Repositório do arquivo mudou: " + write.Path);
                 if (!Paths.IsWritable(m, spec, full)
-                    || m.AuthorityFiles.Concat(m.Specs.SelectMany(s => s.Inputs)).Any(p => SamePath(Paths.Inside(m.Workspace, p), full)))
+                    || SpecProfilePolicy.IsProtected(m, spec, full))
                     throw new UnauthorizedAccessException("Commit fora das permissões da spec: " + write.Path);
                 if (write.BaseHash == write.Hash) continue;
                 if (!write.InitiallyClean)

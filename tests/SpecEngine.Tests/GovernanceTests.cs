@@ -59,6 +59,30 @@ public class GovernanceTests
         Assert.Equal("strong", RolePolicy.For(m, Role.Repairer, 4, 3).Model);
     }
 
+    [Fact] public async Task SpecProfileOverridesModelsAndBudgetsOnlyForListedSpecs()
+    {
+        using var f = new Fixture(); var seen = new List<(Role, string, int)>();
+        var m = f.Manifest with
+        {
+            Roles = [new(Role.Implementer, "impl"), new(Role.Reviewer, "rev")], ContextChars = 48000,
+            SpecProfiles = new() { ["contexto-grande"] = new(["001"], [new(Role.Implementer, "hydrafusion")], ContextChars: 400000, MaxToolCalls: 700) },
+        };
+        Engine.Validate(m);
+        var effective = SpecProfilePolicy.For(m, "001");
+        Assert.Equal("hydrafusion", RolePolicy.For(effective, Role.Repairer, 2).Model);
+        Assert.Equal("rev", RolePolicy.For(effective, Role.Reviewer, 1).Model);
+        Assert.Same(m, SpecProfilePolicy.For(m, "outra"));
+        Assert.Equal(Engine.ContractHash(m with { SpecProfiles = null }, m.Specs[0]), Engine.ContractHash(m, m.Specs[0]));
+        Assert.Throws<InvalidDataException>(() => Engine.Validate(m with { SpecProfiles = new() { ["x"] = new(["nao-existe"], ContextChars: 50000) } }));
+        Assert.Throws<InvalidDataException>(() => Engine.Validate(m with { SpecProfiles = new() { ["x"] = new(["001"]) } }));
+        Assert.Throws<InvalidDataException>(() => Engine.Validate(m with { SpecProfiles = new() { ["a"] = new(["001"], ContextChars: 50000), ["b"] = new(["001"], MaxToolCalls: 5) } }));
+        Assert.Throws<InvalidDataException>(() => Engine.Validate(m with { SpecProfiles = new() { ["x"] = new(["001"], [new(Role.Reviewer, " ")]) } }));
+
+        var runner = new FakeRunner((r, _) => { seen.Add((r.Role, r.Settings!.Model, r.Envelope!.Budget.ContextChars)); return Task.FromResult(PassFor(r)); });
+        Assert.Equal(Phase.Done, (await new Engine(runner, new FakeVerifier()).RunAsync(m, "001", "V1", default)).Phase);
+        Assert.Equal(new[] { (Role.Implementer, "hydrafusion", 400000), (Role.Reviewer, "rev", 400000) }, seen);
+    }
+
     [Fact] public async Task ModelsAndMeasuredCreditsAreRecordedPerInvocation()
     {
         using var f = new Fixture(); var seen = new List<(Role, string, decimal?)>();

@@ -52,6 +52,28 @@ public class LoopTests
             Assert.Equal(Phase.Done, (await new Engine(passing, new FakeVerifier()).RunAsync(m, spec.Id, "V1", default)).Phase);
     }
 
+    [Fact] public void ProposalProfilesAreValidatedAndAssignedToCreatedSpecs()
+    {
+        var (path, f) = Setup(); using var _ = f;
+        var m = Engine.Load(path);
+        File.WriteAllText(path, Json.Encode(m with { Workspace = ".", SpecProfiles = new()
+        {
+            ["grande"] = new(["001"], ContextChars: 300000),
+            ["autoridade"] = new([], AuthorityWrites: [m.AuthorityFiles[0]]),
+        } }));
+        Propose(f, Proposal(1) with { AnalysisProfile = "inexistente" });
+        Assert.Contains("perfil desconhecido", Assert.Throws<InvalidDataException>(() => LoopPlanner.Advance(path)).Message);
+        Propose(f, Proposal(1) with { AnalysisProfile = "autoridade" });
+        Assert.Contains("arquivos de autoridade", Assert.Throws<InvalidDataException>(() => LoopPlanner.Advance(path)).Message);
+
+        var p = Proposal(1);
+        Propose(f, p with { Specs = [p.Specs[0] with { Profile = "grande" }], AnalysisProfile = "grande" });
+        Assert.Equal(LoopPlanner.Outcome.Applied, LoopPlanner.Advance(path).Outcome);
+        var updated = Engine.Load(path);
+        Assert.Equal(new[] { "001", "L-I01a-dim1-neuronio", "L-I01z-analise" }, updated.SpecProfiles!["grande"].Specs);
+        Assert.Equal(300000, SpecProfilePolicy.For(updated, "L-I01z-analise").ContextChars);
+    }
+
     [Fact] public void WrongIterationAndMalformedProposalsAreRejected()
     {
         var (path, f) = Setup(); using var _ = f;

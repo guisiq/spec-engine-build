@@ -103,7 +103,13 @@ public static partial class LoopPlanner
         if (hash == state.AppliedProposalHash) return new(Outcome.NoNewProposal, "A proposta atual já foi aplicada; a última análise não gerou nova proposta.", []);
         if (approve && state.PendingProposalHash != hash) throw new InvalidOperationException("Nenhuma proposta pendente idêntica ao arquivo atual para aprovar.");
         var proposal = Json.Decode<LoopProposal>(File.ReadAllText(path));
-        var errors = Check(l, proposal, state.Iteration + 1);
+        var errors = Check(l, proposal, state.Iteration + 1)
+            .Concat((proposal.Specs ?? []).Select(s => s.Profile).Append(proposal.AnalysisProfile).OfType<string>()
+                .Where(name => m.SpecProfiles?.ContainsKey(name) != true).Distinct().Select(name => $"perfil desconhecido em specProfiles: {name}."))
+            .Concat((proposal.Specs ?? []).Select(s => s.Profile).Append(proposal.AnalysisProfile).OfType<string>()
+                .Where(name => m.SpecProfiles?.GetValueOrDefault(name)?.AuthorityWrites is { Length: > 0 }).Distinct()
+                .Select(name => $"perfil {name} libera arquivos de autoridade e não pode ser usado por propostas do loop."))
+            .ToArray();
         if (errors.Length > 0) throw new InvalidDataException("Proposta do loop inválida: " + string.Join("; ", errors));
         if (proposal.Decision == LoopDecision.Stop)
         {
@@ -129,7 +135,8 @@ public static partial class LoopPlanner
         var previous = m.Specs[^1].Id;
         var iteration = p.Iteration.ToString("D2", System.Globalization.CultureInfo.InvariantCulture);
         var docs = new List<string>();
-        SpecDefinition Add(string id, string document, string[] acceptance, string[] extraInputs)
+        var profiled = new List<(string Profile, string SpecId)>();
+        SpecDefinition Add(string id, string document, string[] acceptance, string[] extraInputs, string? profile)
         {
             if (m.Specs.Any(s => s.Id == id)) throw new InvalidOperationException("Spec já existe: " + id);
             var relative = l.SpecRoot.Replace('\\', '/').TrimEnd('/') + "/" + id + "/spec.md";
@@ -139,12 +146,13 @@ public static partial class LoopPlanner
             var spec = new SpecDefinition(id, l.Scope, [previous], l.CommonInputs.Concat(extraInputs).Append(relative).Distinct().ToArray(),
                 acceptance.Select((a, i) => new Criterion($"A{i + 1}", a, l.VerifyIds)).ToArray());
             created.Add(spec); previous = id; docs.Add(relative);
+            if (profile is not null) profiled.Add((profile, id));
             return spec;
         }
         for (var i = 0; i < p.Specs.Length; i++)
         {
             var s = p.Specs[i];
-            Add(Paths.Id($"{l.IdPrefix}{iteration}{(char)('a' + i)}-{s.Slug}"), Document(p, s), s.Acceptance, []);
+            Add(Paths.Id($"{l.IdPrefix}{iteration}{(char)('a' + i)}-{s.Slug}"), Document(p, s), s.Acceptance, [], s.Profile);
         }
         var analysisId = Paths.Id($"{l.IdPrefix}{iteration}z-analise");
         var template = File.ReadAllText(Paths.Inside(m.Workspace, l.AnalysisTemplate))
@@ -153,8 +161,12 @@ public static partial class LoopPlanner
             .Replace("{{SPEC_ID}}", analysisId)
             .Replace("{{ITERATION_SPECS}}", string.Join('\n', created.Select(c => "- " + c.Id)))
             .Replace("{{PROPOSAL_FILE}}", l.ProposalFile);
-        Add(analysisId, template, l.AnalysisAcceptance, docs.ToArray());
-        var updated = raw with { Specs = raw.Specs.Concat(created).ToArray() };
+        Add(analysisId, template, l.AnalysisAcceptance, docs.ToArray(), p.AnalysisProfile);
+        var profiles = raw.SpecProfiles?.ToDictionary(kv => kv.Key, kv => kv.Value with
+        {
+            Specs = kv.Value.Specs.Concat(profiled.Where(x => x.Profile == kv.Key).Select(x => x.SpecId)).ToArray()
+        });
+        var updated = raw with { Specs = raw.Specs.Concat(created).ToArray(), SpecProfiles = profiles };
         Engine.Validate(updated with { Workspace = m.Workspace });
         Store.Atomic(Path.GetFullPath(manifestPath), JsonSerializer.Serialize(updated, Compact));
         return created.Select(c => c.Id).ToArray();
