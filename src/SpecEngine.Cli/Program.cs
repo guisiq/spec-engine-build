@@ -78,7 +78,7 @@ try
             var store = new Store(manifest.Workspace); var records = store.Lines<CreditRecord>(args[2], CreditLedger.File);
             Console.WriteLine(Json.Encode(new
             {
-                spec = args[2], budget = manifest.CreditBudget, spent = records.Sum(r => r.Charged),
+                spec = args[2], budget = SpecProfilePolicy.For(manifest, args[2]).CreditBudget, spent = records.Sum(r => r.Charged),
                 byRole = records.GroupBy(r => r.Role).Select(g => new { role = g.Key, invocations = g.Count(), charged = g.Sum(r => r.Charged), unmeasured = g.Count(r => r.Measured is null) }),
                 records = records.TakeLast(20),
             }));
@@ -149,7 +149,8 @@ try
         foreach (var s in plan)
         {
             var st = store.Read<RunState>(s.Id, "state.json");
-            Console.Error.WriteLine($"  {s.Id,-45} {st?.Phase.ToString() ?? "Pending",-17} tentativas {st?.Attempts ?? 0,2}  análises {st?.AnalystRuns ?? 0}/{manifest.MaxAnalystRuns}  créditos {CreditLedger.Spent(store, s.Id),8:0.##}/{manifest.CreditBudget?.ToString("0.##") ?? "-"}");
+            var budget = SpecProfilePolicy.For(manifest, s.Id).CreditBudget;
+            Console.Error.WriteLine($"  {s.Id,-45} {st?.Phase.ToString() ?? "Pending",-17} tentativas {st?.Attempts ?? 0,2}  análises {st?.AnalystRuns ?? 0}/{manifest.MaxAnalystRuns}  créditos {CreditLedger.Spent(store, s.Id),8:0.##}/{budget?.ToString("0.##") ?? "-"}");
         }
         await using var decisions = await DecisionBackend.CreateAsync(manifest, Option(args, "--decisions"), args.Contains("--no-local-decision"), shutdown.Token);
         var engine = new Engine(new CopilotRunner(manifest, !args.Contains("--no-web")), new ProcessVerifier(), decisions?.Engine) { Log = args.Contains("--quiet") ? null : line => Console.Error.WriteLine(line) };
@@ -179,7 +180,11 @@ static Manifest Overrides(Manifest manifest, string[] args)
 {
     if (args.Contains("--unlimited-attempts")) manifest = manifest with { MaxAttempts = 0 };
     if (Option(args, "--credit-budget") is { } cb)
+    {
         manifest = manifest with { CreditBudget = decimal.Parse(cb, System.Globalization.CultureInfo.InvariantCulture) };
+        if (manifest.SpecProfiles is { } profiles)
+            manifest = manifest with { SpecProfiles = profiles.ToDictionary(p => p.Key, p => p.Value with { CreditBudget = manifest.CreditBudget }) };
+    }
     if (Option(args, "--max-analyst-runs") is { } ar)
         manifest = manifest with { MaxAnalystRuns = int.Parse(ar, System.Globalization.CultureInfo.InvariantCulture) };
     if (Option(args, "--analyst-tuned-after") is { } ta)

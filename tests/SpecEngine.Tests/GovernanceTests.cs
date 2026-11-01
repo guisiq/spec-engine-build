@@ -83,6 +83,41 @@ public class GovernanceTests
         Assert.Equal(new[] { (Role.Implementer, "hydrafusion", 400000), (Role.Reviewer, "rev", 400000) }, seen);
     }
 
+    [Fact] public async Task SpecProfileCreditBudgetPreservesGlobalBudgetAndRecordedSpending()
+    {
+        using var f = new Fixture(); var limits = new List<decimal?>();
+        var m = f.Manifest with
+        {
+            CreditBudget = 450,
+            SpecProfiles = new() { ["replanejamento"] = new(["001"], CreditBudget: 900) },
+        };
+        Engine.Validate(m);
+        m = Json.Decode<Manifest>(Json.Encode(m));
+        Assert.Equal(900m, SpecProfilePolicy.For(m, "001").CreditBudget);
+        Assert.Equal(450m, SpecProfilePolicy.For(m, "outra").CreditBudget);
+        Assert.Equal(450m, m.CreditBudget);
+        Assert.Equal(450m, SpecProfilePolicy.For(m with
+        {
+            SpecProfiles = new() { ["herdado"] = new(["001"], ContextChars: 50000) },
+        }, "001").CreditBudget);
+        foreach (var invalid in new[] { 0m, -1m })
+            Assert.Throws<InvalidDataException>(() => Engine.Validate(m with
+            {
+                SpecProfiles = new() { ["invalido"] = new(["001"], CreditBudget: invalid) },
+            }));
+        var store = new Store(f.Root);
+        CreditLedger.Charge(store, "001", "anterior", new(Role.Implementer, "impl"), 450, new(431.95m, "fake"));
+        var runner = new FakeRunner((r, _) =>
+        {
+            limits.Add(r.Settings!.MaxAiCredits);
+            return Task.FromResult(PassFor(r) with { Usage = new(1m, "fake") });
+        });
+        var state = await new Engine(runner, new FakeVerifier()).RunAsync(m, "001", "V1", default);
+        Assert.Equal(Phase.Done, state.Phase);
+        Assert.Equal(new decimal?[] { 468.05m, 467.05m }, limits);
+        Assert.Equal(433.95m, state.CreditsSpent);
+    }
+
     [Fact] public async Task ModelsAndMeasuredCreditsAreRecordedPerInvocation()
     {
         using var f = new Fixture(); var seen = new List<(Role, string, decimal?)>();

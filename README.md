@@ -93,7 +93,7 @@ teve e usa o último degrau com `afterCalls <= chamadas`.
 ### Perfis por spec (`specProfiles`)
 
 `specProfiles` mapeia um nome para `{ "specs": [...], "roles"?: [...],
-"contextChars"?: N, "maxToolCalls"?: N }`. Nas specs listadas, cada entrada de
+"contextChars"?: N, "maxToolCalls"?: N, "creditBudget"?: N }`. Nas specs listadas, cada entrada de
 `roles` substitui a do mesmo papel no manifesto (fallbacks e escalada seguem
 as regras acima) e os orçamentos informados substituem os globais. Uso típico:
 um modelo de janela grande (por exemplo `hydrafusion`) para specs de análise
@@ -102,6 +102,11 @@ um perfil. Os perfis não entram no hash do contrato, então mudar de modelo nã
 invalida conclusões. No loop, `loop.proposalFile` aceita `specs[].profile` e
 `analysisProfile`, que precisam existir em `specProfiles`; as specs criadas
 entram no perfil indicado.
+
+`creditBudget` deve ser positivo e substitui o orçamento total apenas das specs
+listadas; quando omitido, mantém o valor global. O consumo já registrado continua
+contando contra o novo limite. A opção CLI `--credit-budget` prevalece também
+sobre os perfis durante aquela execução.
 
 `authorityWrites` (opcional) lista caminhos exatos de `authorityFiles` que só as
 specs do perfil podem editar (Implementer/Repairer, também no commit

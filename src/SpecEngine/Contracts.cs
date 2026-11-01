@@ -49,7 +49,7 @@ public sealed record Manifest(string Workspace, string[] AuthorityFiles, SpecDef
 /// they stay in every prompt as normative sources. Spec inputs are never writable.
 /// </summary>
 public sealed record SpecProfile(string[] Specs, RoleSettings[]? Roles = null, int? ContextChars = null, int? MaxToolCalls = null,
-    string[]? AuthorityWrites = null);
+    string[]? AuthorityWrites = null, decimal? CreditBudget = null);
 /// <summary>
 /// MCP server exposed to agent sessions when web research is enabled. <see cref="Tools"/> is an explicit allowlist.
 /// "${env:NAME}" inside <see cref="Env"/>/<see cref="Headers"/> is resolved at session start; entries with unset variables are dropped.
