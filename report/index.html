@@ -120,6 +120,18 @@
 const D = window.SPEC_DATA;
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" })[c]);
+const tryJson = s => { try { return JSON.parse(s); } catch { return null; } };
+const commandKeys = ["command", "commandLine", "script", "source", "code", "cmd"];
+const executionPayload = c => {
+  const args = tryJson(c.args) ?? {};
+  return c.body ?? commandKeys.map(key => args[key]).find(value => typeof value === "string" && value.trim()) ?? "";
+};
+const isExecutionTool = c => {
+  const toolName = `${c.tool ?? ""} ${c.name ?? ""}`.toLowerCase();
+  const args = tryJson(c.args) ?? {};
+  return c.tool === "engine_script" || /terminal|powershell|shell|command|runinterminal|(^|[._-])(cmd|bash)([._-]|$)/.test(toolName)
+    || commandKeys.some(key => typeof args[key] === "string");
+};
 const t = s => s ? Date.parse(s) : NaN;
 const dur = ms => {
   if (!Number.isFinite(ms)) return "—";
@@ -166,15 +178,15 @@ for (const ev of D.journal) {
 // Sessões Copilot (events.jsonl): fonte completa — todas as ferramentas do SDK, argumentos, resultados e chamadas ao LLM.
 const effectOf = new Map();
 for (const a of agents.values()) for (const c of a.calls) if (c.effect) effectOf.set(c.name, c.effect);
-const effectFor = (tool, inner) => inner ? (effectOf.get(inner) ?? (/write/.test(inner) ? "Write" : "Read"))
-  : tool === "engine_script" ? "Compute" : tool === "engine_submit" ? "Submit" : /^web_/.test(tool) ? "Web" : "Meta";
+const effectFor = (tool, inner, args) => inner ? (effectOf.get(inner) ?? (/write/.test(inner) ? "Write" : "Read"))
+  : isExecutionTool({ tool, name:tool, args }) ? "Compute" : tool === "engine_submit" ? "Submit" : /^web_/.test(tool) ? "Web" : "Meta";
 for (const s of (D.sessions || [])) {
   const a = agents.get(s.info.executionId); if (!a) continue;
   a.session = s; a.journalCalls = a.calls;
   a.calls = s.tools.map(x => {
     const inner = x.name.startsWith("engine_call:") ? x.name.slice(12) : null;
     const start = t(x.start), end = t(x.end);
-    return { id:x.id, name:x.name, tool:x.tool, inner, lines:x.lines, chars:x.chars, body:x.body, effect:effectFor(x.tool, inner), target:x.target, args:x.args, result:x.result, resultChars:x.resultChars,
+    return { id:x.id, name:x.name, tool:x.tool, inner, lines:x.lines, chars:x.chars, body:x.body, effect:effectFor(x.tool, inner, x.args), target:x.target, args:x.args, result:x.result, resultChars:x.resultChars,
       contextTokens:x.contextTokens, turn:x.turn, start, end, status:Number.isFinite(end) ? (x.success ? "ok" : "falhou") : "pendente",
       error:x.success === false ? (x.result || "").slice(0, 300) : null };
   });
@@ -263,7 +275,6 @@ const IC = {
 const base = p => String(p ?? "").split(/[\\/]/).filter(Boolean).pop() || p || ".";
 const chip = (txt, title) => `<span class="chip" title="${esc(title ?? txt)}">${esc(txt)}</span>`;
 const k = v => !Number.isFinite(v) ? "—" : v >= 1000 ? (v / 1000).toFixed(v >= 10000 ? 0 : 1) + "k" : String(v);
-const tryJson = s => { try { return JSON.parse(s); } catch { return null; } };
 
 function md(src) {
   const out = []; const parts = String(src ?? "").split(/```([^\n]*)\n([\s\S]*?)(?:```|$)/);
@@ -312,7 +323,13 @@ function describeTool(c) {
         ${fnd.length ? `<div class="lbl">findings</div><ul class="md">${fnd.map(f => `<li>${typeof f === "string" ? esc(f) : `<b>${esc(f.id ?? f.criterion ?? "")}</b> ${esc(f.message ?? f.description ?? f.summary ?? JSON.stringify(f))}`}</li>`).join("")}</ul>` : ""}
         ${res.handoff ? `<details><summary class="lbl">handoff</summary><div class="md">${md(res.handoff)}</div></details>` : ""}` };
   }
-  if (c.tool === "engine_script") { const src = c.body ?? args.source ?? ""; return { ic:IC.term, html:`Executou script ${chip(src.split("\n").find(l => l.trim() && !l.startsWith("#:")) ?? "", src)}`, code:src }; }
+  if (isExecutionTool(c)) {
+    const src = executionPayload(c);
+    const isScript = c.tool === "engine_script" || /script/i.test(`${c.tool} ${c.name}`);
+    const label = isScript ? "Executou script" : "Executou comando de terminal";
+    const firstLine = src.split("\n").find(l => l.trim() && !l.startsWith("#:")) ?? c.name;
+    return { ic:IC.term, html:`${label} ${chip(firstLine, src || c.target)}${c.target ? ` <span class="muted">em ${chip(c.target)}</span>` : ""}`, code:src };
+  }
   if (c.tool === "web_search") return { ic:IC.globe, html:`Pesquisou na web ${chip(args.query ?? c.target ?? "")}` };
   if (c.tool === "web_fetch") return { ic:IC.globe, html:`Buscou ${chip(args.url ?? c.target ?? "")}` };
   return { ic:IC.tool, html:`Chamou ${chip(c.name)}${c.target ? " " + chip(base(c.target), c.target) : ""}` };
@@ -385,6 +402,16 @@ function conversation(a, timeline) {
   }
   return html.join("") || `<p class="muted">Sem eventos de sessão.</p>`;
 }
+function commandView(calls, agentStart) {
+  if (!calls.length) return '<p class="muted">Nenhuma chamada de script ou terminal foi registrada nesta execução do agente.</p>';
+  return calls.map(c => {
+    const d = describeTool(c); const fail = c.status === "falhou";
+    const args = c.args && c.args !== "{}" ? `<div class="lbl">argumentos</div><pre>${esc(prettyJson(c.args))}</pre>` : "";
+    const result = c.result != null ? `<div class="lbl">resultado <span class="muted">${k(c.resultChars)} chars${c.contextTokens ? ` · contexto ${k(c.contextTokens)} tokens` : ""}</span></div><pre>${esc(prettyResult(c.result))}</pre>` : "";
+    return `<details class="row tool Compute ${fail ? "fail" : ""}"><summary>${fail ? IC.x : d.ic}<span class="txt">${d.html}</span>${fail ? '<span class="pill bad">falhou</span>' : c.status === "pendente" ? '<span class="pill warn">em andamento</span>' : ""}<span class="dur">${dur(c.ms)}</span><span class="off" title="${hm(c.start)}">+${dur(c.start - agentStart)}</span></summary>
+      <div class="body">${d.code ? `<pre class="code">${esc(d.code)}</pre>` : args}${result}</div></details>`;
+  }).join("");
+}
 const prettyJson = s => { const j = tryJson(s); return j ? JSON.stringify(j, null, 2) : s; };
 const prettyResult = s => { const j = tryJson(s); if (j && typeof j.content === "string") return j.content; return j ? JSON.stringify(j, null, 2) : s; };
 
@@ -432,6 +459,7 @@ function render() {
     const span = Math.max(1, a.duration);
     const pos = (s, e) => `left:${(100 * (s - a.start) / span).toFixed(3)}%;width:${(100 * Math.max(0, e - s) / span).toFixed(3)}%`;
     const ss = a.session;
+    const commandCalls = a.calls.filter(isExecutionTool);
     const timeline = [
       ...a.calls.map(c => ({ at:c.start, kind:"tool", c })),
       ...a.llm.map(l => ({ at:l.start, kind:"llm", l })),
@@ -443,27 +471,30 @@ function render() {
       ${a.covered ? ` · critérios cobertos: ${esc(a.covered.join(", ") || "nenhum")}` : ""}</div>
       ${ss ? `<div class="muted">Sessão Copilot <code>${esc(ss.info.sessionId)}</code> · ${esc(ss.info.model)} · CLI ${esc(ss.info.copilotVersion)} · limite ${esc(ss.info.maxAiCredits)} créditos</div>`
            : `<div class="warn">Sessão Copilot não encontrada — mostrando só as ferramentas da engine registradas no journal.</div>`}
+      <div class="muted">${commandCalls.length} chamada(s) de script/terminal registrada(s)</div>
       <div class="muted" style="margin-top:6px">Ferramentas</div>
       <div class="bar">${a.calls.map(c => `<span class="${esc(c.effect)} ${c.status === "falhou" ? "fail" : ""}" title="${esc(c.name)} ${esc(c.target ?? "")} · ${dur(c.ms)}" style="${pos(c.start, c.end)}"></span>`).join("")}</div>
       <div class="muted">Requisições ao LLM</div>
       <div class="bar">${a.llm.map(l => `<span class="LLM" title="${esc(l.model)} · ${dur(l.ms)} · TTFT ${dur(l.ttft)} · in ${l.input} / out ${l.output}" style="${pos(l.start, l.end)}"></span>`).join("")}</div>
       <div class="legend muted"><span><i style="background:var(--read)"></i>Read</span><span><i style="background:var(--write)"></i>Write</span><span><i style="background:var(--compute)"></i>Compute/script</span><span><i style="background:var(--submit)"></i>submit</span><span><i style="background:var(--meta)"></i>catálogo/web</span><span><i style="background:var(--llm)"></i>LLM</span><span><i style="background:var(--bad)"></i>falhou</span></div>
-      <div class="tabs"><button data-v="conv" class="${view === "conv" ? "on" : ""}">Conversa</button><button data-v="timeline" class="${view === "timeline" ? "on" : ""}">Linha do tempo</button><button data-v="reason" class="${view === "reason" ? "on" : ""}">Raciocínio</button><button data-v="table" class="${view === "table" ? "on" : ""}">Tabela</button>
+      <div class="tabs"><button data-v="conv" class="${view === "conv" ? "on" : ""}">Conversa</button><button data-v="commands" class="${view === "commands" ? "on" : ""}">Scripts/terminal (${commandCalls.length})</button><button data-v="timeline" class="${view === "timeline" ? "on" : ""}">Linha do tempo</button><button data-v="reason" class="${view === "reason" ? "on" : ""}">Raciocínio</button><button data-v="table" class="${view === "table" ? "on" : ""}">Tabela</button>
         <label class="muted"><input type="checkbox" id="showLlm" ${showLlm ? "checked" : ""}> requisições LLM</label>
         <button id="expandAll">expandir/recolher tudo</button></div>
       <div id="conv" class="conv" ${view === "conv" ? "" : "hidden"}></div>
+      <div id="commands" class="conv" ${view === "commands" ? "" : "hidden"}></div>
       <div id="timeline" class="wf2" ${view === "timeline" ? "" : "hidden"}></div>
       <div id="reason" class="conv" ${view === "reason" ? "" : "hidden"}></div>
       <table id="calls" ${view === "table" ? "" : "hidden"}></table>`;
     det.querySelectorAll(".tabs button[data-v]").forEach(b => b.onclick = () => { view = b.dataset.v; localStorage.setItem("specReportView", view); render(); });
     $("#showLlm").onchange = e => { showLlm = e.target.checked; localStorage.setItem("specReportLlm", showLlm ? "1" : "0"); render(); };
-    $("#expandAll").onclick = () => { const ds = [...det.querySelectorAll("#conv details, #reason details")]; const open = !ds.some(d => d.open); ds.forEach(d => d.open = open); };
+    $("#expandAll").onclick = () => { const ds = [...det.querySelectorAll("#conv details, #commands details, #reason details")]; const open = !ds.some(d => d.open); ds.forEach(d => d.open = open); };
     if (view === "conv") $("#conv").innerHTML = conversation(a, timeline);
+    if (view === "commands") $("#commands").innerHTML = commandView(commandCalls, a.start);
     if (view === "timeline") $("#timeline").innerHTML = timelineView(a, timeline);
     if (view === "reason") $("#reason").innerHTML = reasonView(a);
     let n = 0;
     const rows = timeline.map(x => {
-      if (x.kind === "tool") { const c = x.c; return { ...c, n:++n, type:"ferramenta", label:c.name, ms:c.ms,
+      if (x.kind === "tool") { const c = x.c; return { ...c, n:++n, type:isExecutionTool(c) ? "script/terminal" : "ferramenta", label:c.name, ms:c.ms,
         info:c.target ?? "", detail:`${c.args ? `<b>args</b><pre>${esc(c.args)}</pre>` : ""}${c.result != null ? `<b>resultado</b> <span class="muted">${num(c.resultChars, 0)} chars${c.contextTokens ? ` · contexto ${num(c.contextTokens, 0)} tokens` : ""}</span><pre>${esc(c.result)}</pre>` : ""}${c.script ? `<pre>${esc(JSON.stringify(c.script))}</pre>` : ""}` }; }
       if (x.kind === "llm") { const l = x.l; return { start:l.start, type:"LLM", label:l.model, ms:l.ms, status:"",
         info:`in ${num(l.input, 0)} · cache r/w ${num(l.cacheRead, 0)}/${num(l.cacheWrite, 0)} · out ${num(l.output, 0)} · raciocínio ${num(l.reasoning, 0)} · TTFT ${dur(l.ttft)}` }; }

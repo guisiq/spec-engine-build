@@ -13,6 +13,14 @@ dotnet build SpecEngine.sln --no-restore
 dotnet test SpecEngine.sln --no-build --blame-hang --blame-hang-timeout 3m
 ```
 
+### Histórico de ferramentas
+
+No relatório de execução, a aba **Scripts/terminal** filtra chamadas `engine_script`
+e ferramentas de terminal registradas na sessão Copilot, mostrando comando/código,
+resultado e duração da chamada. O SpecEngine disponibiliza `engine_script` em
+sandbox Docker; não registra comandos de terminal externos como chamadas da sessão.
+Execuções dos gates aparecem separadamente na tabela de verificações.
+
 ## Componentes (seção do plano → arquivo)
 
 | Plano | Componente | Arquivo |
