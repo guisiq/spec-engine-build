@@ -94,6 +94,15 @@
   .reason-item .ic { color:var(--llm); } .reason-item .txt { flex:1; min-width:0; }
   .reason-item .no-reason { padding:4px 10px; }
   .reason-item .thought { border-left:3px solid var(--llm); padding:4px 10px; color:#cbd5e1; font-style:italic; margin:2px 0 6px; }
+  .live { border:1px solid var(--line); border-left:3px solid var(--warn); border-radius:6px; padding:8px 10px; margin:0 0 10px; }
+  .live.stale { border-left-color:var(--bad); }
+  .live .ttl { display:flex; gap:10px; align-items:baseline; flex-wrap:wrap; } .live .ttl b { font-size:14px; }
+  .pbar { position:relative; height:14px; background:var(--think); border-radius:7px; overflow:hidden; margin:6px 0 4px; max-width:900px; }
+  .pbar span { position:absolute; top:0; bottom:0; left:0; background:var(--acc); }
+  .pbar.indet span { width:30%; animation:indet 1.6s linear infinite; background:var(--compute); }
+  .pbar i { position:absolute; top:0; bottom:0; width:2px; background:var(--bad); }
+  @keyframes indet { from { left:-30%; } to { left:100%; } }
+  .h2sel { font:inherit; font-size:12px; text-transform:none; letter-spacing:0; margin-left:8px; }
 </style>
 </head>
 <body>
@@ -106,6 +115,8 @@
 </header>
 <main>
   <section><h2>Specs</h2><table id="specs"></table></section>
+  <section><h2>Gates e experimentos <span class="muted">(execução fora dos agentes)</span> <select id="gateRun" class="h2sel"></select></h2>
+    <div id="now"></div><table id="steps"></table><div id="orphans"></div></section>
   <section><h2>Execuções de agentes <span class="muted" id="agentsHint">(clique para ver as ferramentas)</span></h2><table id="agents"></table></section>
   <section id="detail" hidden></section>
   <div class="grid2">
@@ -219,6 +230,48 @@ for (const a of agents.values()) {
 }
 const verifs = D.specs.flatMap(s => s.verifications.map(v => ({ spec:s.id, ...v, at:t(v.at) })));
 
+// ---------- gates e experimentos (fora dos agentes) ----------
+const ACT = D.activity ?? { events:[], rest:{} };
+const actRest = ACT.rest ?? {};
+const gateRuns = new Map();
+for (const e of ACT.events) {
+  const at = t(e.at);
+  let g = gateRuns.get(e.gateRun);
+  if (!g) gateRuns.set(e.gateRun, g = { id:e.gateRun, start:at, end:NaN, last:at, status:null, steps:new Map(), alive:actRest.alive?.[e.gateRun] });
+  g.last = Math.max(g.last, at);
+  if (e.event === "gate-start") { g.start = at; g.pid = e.pid; continue; }
+  if (e.event === "gate-end") { g.end = at; g.status = e.status; continue; }
+  let s = g.steps.get(e.step);
+  if (!s) g.steps.set(e.step, s = { id:e.step, gate:g, start:at, end:NaN, status:null, last:at, progress:[] });
+  s.last = Math.max(s.last, at);
+  if (e.event === "step-start") Object.assign(s, { kind:e.kind, name:e.name, experiment:e.experiment, key:e.key, workload:e.workload, experimentKind:e.experimentKind,
+    timeoutSeconds:e.timeoutSeconds, command:e.command, log:e.log, start:at });
+  else if (e.event === "step-progress") { s.lastLine = e.line; s.lines = e.lines; if (Number.isFinite(e.done)) s.progress.push({ at, done:e.done, total:e.total }); }
+  else if (e.event === "step-heartbeat") { s.lastLine = e.line ?? s.lastLine; s.lines = e.lines; s.childPid = e.childPid; }
+  else if (e.event === "step-end") Object.assign(s, { end:at, status:e.status, seconds:e.seconds, exitCode:e.exitCode, errors:e.errors, summary:e.summary });
+}
+for (const g of gateRuns.values()) {
+  const open = !Number.isFinite(g.end);
+  g.state = !open ? g.status : g.alive === false ? "interrompido" : "em execução";
+  for (const s of g.steps.values()) {
+    if (!Number.isFinite(s.end)) { s.status = g.state === "em execução" ? "em execução" : "interrompido"; s.running = s.status === "em execução"; }
+    s.ms = (Number.isFinite(s.end) ? s.end : s.running ? Date.now() : s.last) - s.start;
+    const p = s.progress.at(-1);
+    if (p) {
+      s.done = p.done; s.total = p.total; s.pct = 100 * p.done / p.total;
+      const rate = p.done / Math.max(1, p.at - s.start);
+      if (s.running && p.done > 0 && p.done < p.total) s.eta = p.at + (p.total - p.done) / rate;
+    }
+    if (s.timeoutSeconds) s.deadline = s.start + s.timeoutSeconds * 1000;
+    s.tail = s.log ? actRest.tails?.[s.log] : null;
+  }
+  g.ms = (Number.isFinite(g.end) ? g.end : g.state === "em execução" ? Date.now() : g.last) - g.start;
+}
+const gateList = [...gateRuns.values()].sort((a, b) => ((b.state === "em execução") - (a.state === "em execução")) || (b.start - a.start));
+const orphans = (actRest.orphans ?? []).map(o => ({ ...o, start:t(o.start), lastWrite:t(o.lastWrite) }));
+const stepStatusCls = s => ["ok", "cache"].includes(s) ? "ok" : ["em execução", "deadline", "deferred"].includes(s) ? "warn" : "bad";
+const lastLines = (s, n) => String(s ?? "").split(/\r?\n/).filter(x => x.trim()).slice(-n).join("\n");
+
 // ---------- filtros ----------
 const specSel = $("#spec"), roleSel = $("#role");
 specSel.innerHTML = `<option value="">todas</option>` + D.specs.map(s => `<option>${esc(s.id)}</option>`).join("");
@@ -227,16 +280,23 @@ const params = new URLSearchParams(location.hash.slice(1));
 specSel.value = params.get("spec") ?? (D.specs.find(s => s.state && !["Done"].includes(s.state.phase))?.id ?? "");
 roleSel.value = params.get("role") ?? "";
 let selected = params.get("agent");
+const gateSel = $("#gateRun");
+gateSel.innerHTML = gateList.map(g => `<option value="${esc(g.id)}">${esc(hm(g.start))} · ${esc(g.state)} · ${g.steps.size} etapa(s)</option>`).join("");
+gateSel.hidden = !gateList.length;
+gateSel.value = params.get("gate") && gateRuns.has(params.get("gate")) ? params.get("gate") : gateList[0]?.id ?? "";
+gateSel.setAttribute("autocomplete", "off");
+gateSel.onchange = () => sync();
 const auto = $("#auto"); auto.checked = localStorage.getItem("specReportAuto") === "1";
 let timer = null;
 const scheduleReload = () => { clearTimeout(timer); if (auto.checked) timer = setTimeout(() => location.reload(), 30000); };
 auto.onchange = () => { localStorage.setItem("specReportAuto", auto.checked ? "1" : "0"); scheduleReload(); };
-const sync = () => { location.hash = new URLSearchParams({ spec:specSel.value, role:roleSel.value, ...(selected ? { agent:selected } : {}) }).toString(); render(); };
+const sync = () => { location.hash = new URLSearchParams({ spec:specSel.value, role:roleSel.value, ...(selected ? { agent:selected } : {}), ...(gateSel.value && gateSel.value !== gateList[0]?.id ? { gate:gateSel.value } : {}) }).toString(); render(); };
 specSel.onchange = () => { selected = null; sync(); }; roleSel.onchange = sync;
 window.addEventListener("hashchange", () => {
   const p = new URLSearchParams(location.hash.slice(1));
-  if (p.get("spec") === specSel.value && p.get("role") === roleSel.value && p.get("agent") === selected) return;
-  specSel.value = p.get("spec") ?? ""; roleSel.value = p.get("role") ?? ""; selected = p.get("agent"); render();
+  if (p.get("spec") === specSel.value && p.get("role") === roleSel.value && p.get("agent") === selected && (p.get("gate") ?? gateList[0]?.id ?? "") === gateSel.value) return;
+  specSel.value = p.get("spec") ?? ""; roleSel.value = p.get("role") ?? ""; selected = p.get("agent");
+  gateSel.value = p.get("gate") && gateRuns.has(p.get("gate")) ? p.get("gate") : gateList[0]?.id ?? ""; render();
 });
 
 // ---------- tabela ordenável ----------
@@ -413,6 +473,52 @@ function commandView(calls, agentStart) {
   }).join("");
 }
 const prettyJson = s => { const j = tryJson(s); return j ? JSON.stringify(j, null, 2) : s; };
+
+function renderActivity() {
+  const now = Date.now();
+  const running = gateList.flatMap(g => [...g.steps.values()].filter(s => s.running));
+  const verifying = D.specs.filter(s => s.state?.phase === "Verifying");
+  const live = s => {
+    const silent = now - s.last, stale = silent > 120000;
+    const deadlinePct = s.deadline ? 100 * (s.deadline - s.start) / Math.max(1, (s.eta ?? s.deadline) - s.start) : NaN;
+    const bar = Number.isFinite(s.pct)
+      ? `<div class="pbar"><span style="width:${s.pct.toFixed(1)}%"></span>${s.eta && s.deadline && s.eta > s.deadline ? `<i style="left:${Math.min(100, deadlinePct).toFixed(1)}%" title="timeout"></i>` : ""}</div>`
+      : `<div class="pbar indet"><span></span></div>`;
+    const eta = s.eta ? `ETA ${hm(s.eta)} (≈ ${dur(s.eta - now)} restantes)` : Number.isFinite(s.pct) ? "" : "sem linhas [PROGRESSO] ainda";
+    const timeout = s.deadline ? `timeout em ${dur(s.deadline - now)} (${hm(s.deadline)})` : "";
+    return `<div class="live ${stale ? "stale" : ""}"><div class="ttl"><b>${esc(s.name)}</b><span class="pill">${esc(s.kind)}${s.workload ? " · " + esc(s.workload) : ""}</span>
+      <span>rodando há <b>${dur(now - s.start)}</b></span>${Number.isFinite(s.pct) ? `<span><b>${s.done}/${s.total}</b> (${num(s.pct, 1)}%)</span>` : ""}
+      <span class="muted">${esc(eta)}</span>${timeout ? `<span class="${s.eta > s.deadline ? "bad" : "muted"}">${esc(timeout)}${s.eta > s.deadline ? " — ETA passa do timeout!" : ""}</span>` : ""}
+      <span class="${stale ? "bad" : "muted"}">último sinal há ${dur(silent)}</span></div>${bar}
+      <div class="muted">${s.lastLine ? chip(s.lastLine) : ""} ${s.lines ? `· ${num(s.lines, 0)} linhas de log` : ""} ${s.log ? `· <code>${esc(s.log)}</code>` : ""}</div>
+      ${s.tail ? `<details><summary class="muted">cauda do log</summary><pre>${esc(lastLines(s.tail, 40))}</pre></details>` : ""}</div>`;
+  };
+  $("#now").innerHTML = running.length ? running.map(live).join("")
+    : (verifying.length ? `<div class="live"><span class="warn">Spec em verificação</span> ${verifying.map(s => `<b>${esc(s.id)}</b> desde ${hm(t(s.state.at))} (${dur(now - t(s.state.at))})`).join(", ")} — sem etapa instrumentada em execução.</div>` : "")
+      + (gateList.length ? "" : `<div class="muted">Nenhum evento de gate ainda (runs/gate-events.jsonl é criado na próxima execução do gate).</div>`);
+
+  const g = gateRuns.get(gateSel.value) ?? gateList[0];
+  const steps = g ? [...g.steps.values()].sort((a, b) => a.start - b.start) : [];
+  const maxMs = Math.max(1, ...steps.map(s => s.ms));
+  table($("#steps"), [
+    { k:"st", h:"Início", v:s => s.start, f:s => hm(s.start) },
+    { k:"ki", h:"Tipo", v:s => s.kind },
+    { k:"nm", h:"Etapa", v:s => s.name, f:s => `${esc(s.name)}${s.key ? ` <span class="muted">${esc(s.key)}</span>` : ""}` },
+    { k:"ss", h:"Status", v:s => s.status, f:s => `<span class="${stepStatusCls(s.status)}">${esc(s.status)}</span>${Number.isFinite(s.exitCode) && s.exitCode !== 0 ? ` <span class="muted">exit ${esc(s.exitCode)}</span>` : ""}` },
+    { k:"du", h:"Duração", num:true, v:s => s.ms, f:s => `${dur(s.ms)} <span class="hbar" style="width:${Math.round(60 * s.ms / maxMs)}px"></span>` },
+    { k:"pr", h:"Progresso", num:true, v:s => s.pct ?? -1, f:s => Number.isFinite(s.pct) ? `${s.done}/${s.total} <span class="muted">${num(s.pct, 0)}%</span>` : "—" },
+    { k:"to", h:"Timeout", num:true, v:s => s.timeoutSeconds ?? 0, f:s => s.timeoutSeconds ? dur(s.timeoutSeconds * 1000) : "—" },
+    { k:"in", h:"Resumo / última linha / erros", wrap:true, v:s => s.summary ?? s.lastLine ?? "",
+      f:s => esc(s.errors?.length ? s.errors.join("; ") : s.summary ?? s.lastLine ?? "") + (s.tail ? `<details><summary class="muted">log</summary><pre>${esc(lastLines(s.tail, 60))}</pre></details>` : "") },
+  ], steps);
+  $("#steps").hidden = !steps.length;
+
+  $("#orphans").innerHTML = orphans.length ? `<div class="muted" style="margin-top:8px">Logs de experimentos sem registro de término (gate anterior à instrumentação):</div>`
+    + orphans.sort((a, b) => (b.writing - a.writing) || (b.start - a.start)).map(o => `<div class="live ${o.writing ? "" : "stale"}"><div class="ttl"><b>${esc(o.experiment)}</b><span class="muted">${esc(o.key)}</span>
+      ${o.writing ? `<span class="warn">em execução</span><span>rodando há <b>${dur(now - o.start)}</b></span>` : `<span class="bad">interrompido (log fechado sem registro)</span><span class="muted">iniciado ${hm(o.start)}</span>`}
+      <span class="muted">${num(o.bytes / 1024, 1)} KiB</span></div>
+      <div class="muted"><code>${esc(o.log)}</code></div>${o.tail ? `<details ${o.writing ? "open" : ""}><summary class="muted">cauda do log</summary><pre>${esc(lastLines(o.tail, 15))}</pre></details>` : ""}</div>`).join("") : "";
+}
 const prettyResult = s => { const j = tryJson(s); if (j && typeof j.content === "string") return j.content; return j ? JSON.stringify(j, null, 2) : s; };
 
 function render() {
@@ -432,6 +538,8 @@ function render() {
     { k:"fi", h:"Findings", num:true, v:s => s.state?.findings?.length ?? 0 },
     { k:"ms", h:"Mensagem", wrap:true, v:s => s.state?.message ?? "" },
   ], D.specs.map(s => ({ ...s, __sel:s.id === spec })), s => { specSel.value = s.id; selected = null; sync(); });
+
+  renderActivity();
 
   // agentes
   const maxDur = Math.max(1, ...list.map(a => a.duration));

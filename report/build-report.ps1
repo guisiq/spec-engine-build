@@ -95,9 +95,51 @@ function Sessions {
     $map
 }
 
+# Execução fora dos agentes: eventos de gates (<workspace>\**\runs\gate-events.jsonl) e logs de experimentos ainda sem registro.
+function Tail([string]$path, [int]$bytes = 6000) {
+    if (-not (Test-Path -LiteralPath $path)) { return $null }
+    $fs = [IO.File]::Open($path, 'Open', 'Read', 'ReadWrite')
+    try {
+        $n = [int][Math]::Min($bytes, $fs.Length); [void]$fs.Seek(-$n, 'End')
+        $buf = New-Object byte[] $n; $read = $fs.Read($buf, 0, $n)
+        $s = [Text.Encoding]::UTF8.GetString($buf, 0, $read)
+        if ($n -lt $fs.Length) { $s = '…' + $s.Substring([Math]::Max(0, $s.IndexOf("`n") + 1)) }
+        $s
+    } finally { $fs.Dispose() }
+}
+function Activity {
+    $roots = @(Get-ChildItem (Join-Path $Workspace 'research') -Directory -ErrorAction SilentlyContinue | % { Join-Path $_.FullName 'runs' } | ? { Test-Path $_ })
+    $events = [Collections.Generic.List[string]]::new(); $alive = [ordered]@{}; $tails = [ordered]@{}; $orphans = @()
+    foreach ($runs in $roots) {
+        $rows = @(Lines (Join-Path $runs 'gate-events.jsonl') | Select -Last 5000 | % { try { [pscustomobject]@{ raw = $_; e = ($_ | ConvertFrom-Json) } } catch { } })
+        $keep = @($rows | % { $_.e.gateRun } | Select -Unique | Select -Last 15)
+        $rows = @($rows | ? { $keep -contains $_.e.gateRun })
+        $ended = @($rows | ? { $_.e.event -eq 'step-end' } | % { $_.e.step })
+        foreach ($row in $rows) {
+            $e = $row.e; $events.Add($row.raw)
+            if ($e.event -eq 'gate-start') { $alive[$e.gateRun] = [bool](Get-Process -Id $e.pid -ErrorAction SilentlyContinue) }
+            if ($e.event -eq 'step-start' -and $e.log -and ($ended -notcontains $e.step -or $e.gateRun -eq $keep[-1])) { $tails[$e.log] = Tail (Join-Path $Workspace $e.log) }
+        }
+        # Compatibilidade com gates sem eventos: stdout.log sem entrada correspondente em registry.jsonl.
+        $known = @{}; foreach ($row in $rows) { if ($row.e.key) { $known["$($row.e.experiment)/$($row.e.key)"] = 1 } }
+        foreach ($r in (Lines (Join-Path $runs 'registry.jsonl'))) { try { $j = $r | ConvertFrom-Json; $known["$($j.experiment)/$($j.key)"] = 1 } catch { } }
+        foreach ($log in Get-ChildItem $runs -Recurse -Filter stdout.log -ErrorAction SilentlyContinue | ? { $_.LastWriteTime -gt (Get-Date).AddDays(-2) }) {
+            $key = $log.Directory.Name; $exp = $log.Directory.Parent.Name
+            if ($known.ContainsKey("$exp/$key") -or (Test-Path (Join-Path $log.DirectoryName 'result.json'))) { continue }
+            # Metadados do NTFS ficam defasados com o arquivo aberto; o bloqueio de escrita indica que o gate ainda o mantém.
+            $writing = $false; $bytes = 0
+            try { $fs = [IO.File]::Open($log.FullName, 'Open', 'Read', 'Read'); $bytes = $fs.Length; $fs.Dispose() }
+            catch { $writing = $true; try { $fs = [IO.File]::Open($log.FullName, 'Open', 'Read', 'ReadWrite'); $bytes = $fs.Length; $fs.Dispose() } catch { } }
+            $orphans += [ordered]@{ experiment = $exp; key = $key; log = $log.FullName.Substring($Workspace.TrimEnd('\').Length + 1).Replace('\', '/')
+                start = $log.CreationTimeUtc.ToString('o'); lastWrite = $log.LastWriteTimeUtc.ToString('o'); bytes = $bytes; writing = $writing; tail = Tail $log.FullName }
+        }
+    }
+    '{"events":[' + ($events -join ',') + '],"rest":' + (ConvertTo-Json -Depth 6 -Compress ([ordered]@{ alive = $alive; tails = $tails; orphans = @($orphans) })) + '}'
+}
+
 function Build {
     $sb = [Text.StringBuilder]::new()
-    [void]$sb.Append('window.SPEC_DATA={"generatedAt":"').Append((Get-Date).ToUniversalTime().ToString('o')).Append('","journal":[')
+    [void]$sb.Append('window.SPEC_DATA={"generatedAt":"').Append((Get-Date).ToUniversalTime().ToString('o')).Append('","activity":').Append((Activity)).Append(',"journal":[')
     [void]$sb.Append((Lines (Join-Path $engine 'journal.jsonl')) -join ',')
     [void]$sb.Append('],"specs":[')
     $first = $true
