@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+  <ItemGroup>
+    <Content Include="..\index.html" Link="report\index.html" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\report-data.js" Link="report\report-data.js" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

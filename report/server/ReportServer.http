@@ -1,0 +1,18 @@
+@baseUrl = http://127.0.0.1:5087
+@token = replace-with-SPEC_REPORT_SERVER-token-from-the-served-page
+
+### Dashboard
+GET {{baseUrl}}/
+
+### JavaScript
+GET {{baseUrl}}/report-data.js
+
+### Live files (requires the per-process token)
+GET {{baseUrl}}/api/snapshot
+X-Report-Token: {{token}}
+
+### Missing authorization: 403
+GET {{baseUrl}}/api/snapshot
+
+### API contract
+GET {{baseUrl}}/openapi/v1.json

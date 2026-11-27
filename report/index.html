@@ -103,17 +103,29 @@
   .pbar i { position:absolute; top:0; bottom:0; width:2px; background:var(--bad); }
   @keyframes indet { from { left:-30%; } to { left:100%; } }
   .h2sel { font:inherit; font-size:12px; text-transform:none; letter-spacing:0; margin-left:8px; }
+  #folderDrop { padding:12px; margin-top:8px; border:1px dashed var(--acc); border-radius:6px; }
 </style>
 </head>
 <body>
 <header>
   <h1>SpecEngine — agentes e ferramentas</h1>
+  <button type="button" id="workspace">Selecionar projeto</button>
+  <button type="button" id="sessions">Sessões Copilot (opcional)</button>
+  <button type="button" id="refresh" disabled>Selecionar novamente / atualizar</button>
+  <input type="file" id="workspaceFiles" webkitdirectory multiple hidden>
+  <input type="file" id="sessionFiles" webkitdirectory multiple hidden>
   <label>Spec <select id="spec"></select></label>
   <label>Papel <select id="role"><option value="">todos</option></select></label>
   <label><input type="checkbox" id="auto"> Auto-atualizar (30 s)</label>
   <span class="muted" id="gen"></span>
 </header>
 <main>
+  <section aria-label="Fonte dos dados">
+    <div id="sourceStatus" role="status" aria-live="polite">Selecione a pasta do projeto que contém .spec-engine pelo seletor tradicional. Sem servidor ou build; selecione novamente para obter dados novos.</div>
+    <div class="muted" id="sessionStatus">Opcional: autorize também a pasta .copilot/session-state para ver chamadas ao LLM, conversa e ferramentas do SDK.</div>
+    <div id="readError" role="alert" class="bad" hidden></div>
+    <div id="folderDrop">Se o seletor não abrir, arraste a pasta raiz do projeto do Explorador de Arquivos para cá. Para sessões, arraste a pasta session-state.</div>
+  </section>
   <section><h2>Specs</h2><table id="specs"></table></section>
   <section><h2>Gates e experimentos <span class="muted">(execução fora dos agentes)</span> <select id="gateRun" class="h2sel"></select></h2>
     <div id="now"></div><table id="steps"></table><div id="orphans"></div></section>
@@ -125,10 +137,10 @@
   </div>
   <section><h2>Transições de estado</h2><table id="phases"></table></section>
 </main>
-<script src="data.js"></script>
+<!-- REPORT_SERVER_CONFIG -->
+<script src="report-data.js"></script>
 <script>
 "use strict";
-const D = window.SPEC_DATA;
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" })[c]);
 const tryJson = s => { try { return JSON.parse(s); } catch { return null; } };
@@ -156,8 +168,153 @@ const num = (v, d = 2) => Number.isFinite(v) ? v.toLocaleString("pt-BR", { maxim
 const pct = (a, b) => b > 0 ? Math.round(100 * a / b) + "%" : "—";
 const quant = (arr, q) => { if (!arr.length) return NaN; const s = [...arr].sort((a, b) => a - b); return s[Math.min(s.length - 1, Math.floor(q * s.length))]; };
 
-if (!D) { document.body.innerHTML = "<main><section>data.js não encontrado. Rode build-report.ps1.</section></main>"; throw new Error("sem dados"); }
-$("#gen").textContent = "Gerado em " + hm(t(D.generatedAt));
+let source = null, workspaceHandle = null, sessionHandle = null, reading = false, timer = null;
+const auto = $("#auto");
+auto.checked = false;
+auto.disabled = true;
+auto.title = "Disponível apenas com pastas autorizadas por arrastar e soltar. O seletor tradicional exige nova seleção.";
+const isSnapshot = () => !!(workspaceHandle?.snapshot || sessionHandle?.snapshot);
+const reportState = () => ({
+  scrollX:window.scrollX, scrollY:window.scrollY, focus:document.activeElement?.id,
+  open:[...document.querySelectorAll("main details[open]")].map(detail => {
+    const owner = detail.closest("[id]");
+    return { id:owner?.id, index:owner ? [...owner.querySelectorAll("details")].indexOf(detail) : -1 };
+  })
+});
+const restoreReportState = state => {
+  for (const item of state.open) {
+    const detail = document.getElementById(item.id)?.querySelectorAll("details")[item.index];
+    if (detail) detail.open = true;
+  }
+  if (state.focus) document.getElementById(state.focus)?.focus({ preventScroll:true });
+  window.scrollTo(state.scrollX, state.scrollY);
+};
+const scheduleRefresh = () => {
+  clearTimeout(timer);
+  if (source && !isSnapshot() && auto.checked) timer = setTimeout(refreshReport, 30000);
+};
+async function refreshReport() {
+  if (!source || reading) return;
+  clearTimeout(timer);
+  reading = true;
+  for (const id of ["workspace", "sessions", "refresh"]) $("#" + id).disabled = true;
+  $("#sourceStatus").textContent = `Lendo ${workspaceHandle.name}...`;
+  try {
+    const data = await source.read();
+    const state = reportState();
+    renderReport(data);
+    restoreReportState(state);
+    const times = [...data.journal.map(event => t(event.at)), ...data.activity.events.map(event => t(event.at)),
+      ...data.sessions.flatMap(session => [
+        ...session.tools.map(tool => t(tool.end ?? tool.start)), ...session.llm.map(call => t(call.at)),
+        ...session.messages.map(message => t(message.at)), t(session.info.end)
+      ])].filter(Number.isFinite);
+    $("#gen").textContent = `Última leitura: ${hm(t(data.generatedAt))} · último evento: ${times.length ? hm(times.reduce((latest, at) => Math.max(latest, at), 0)) : "nenhum"}`;
+    $("#sourceStatus").textContent = `Fonte: ${workspaceHandle.name} · ${data.specs.length} specs. ` + (isSnapshot()
+      ? "Dados da seleção atual, SEM atualização automática. Selecione novamente o projeto e as sessões para obter arquivos novos."
+      : "Leitura direta autorizada. O navegador não verifica PIDs nem bloqueios de arquivos.");
+    $("#sessionStatus").textContent = sessionHandle
+      ? `Sessões: ${sessionHandle.name} · ${data.sessions.length} sessões correspondentes.`
+      : "Sem pasta de sessões: mostrando o journal da engine; métricas de LLM e ferramentas exclusivas do SDK não estão disponíveis.";
+    $("#readError").hidden = !data.warnings.length;
+    $("#readError").textContent = data.warnings.join("\n");
+  } catch (error) {
+    console.error("Falha na atualização do relatório", error);
+    $("#sourceStatus").textContent = "Falha na leitura. Os dados anteriores, se houver, NÃO foram atualizados.";
+    $("#readError").hidden = false;
+    $("#readError").textContent = `${error.message} Se a permissão expirou, selecione a pasta novamente.`;
+  } finally {
+    reading = false;
+    for (const id of ["workspace", "sessions", "refresh"]) $("#" + id).disabled = false;
+    if (window.SPEC_REPORT_SERVER) {
+      $("#workspace").disabled = true;
+      $("#sessions").disabled = true;
+    }
+    scheduleRefresh();
+  }
+}
+async function useDirectory(handle, kind) {
+  if (kind === "workspace") {
+    await handle.getDirectoryHandle(".spec-engine");
+    workspaceHandle = handle;
+  } else sessionHandle = handle;
+  if (workspaceHandle) {
+    auto.disabled = isSnapshot();
+    if (auto.disabled) auto.checked = false;
+    source = new SpecReportFiles.ReportSource(workspaceHandle, sessionHandle);
+    await refreshReport();
+  } else $("#sessionStatus").textContent = `Sessões autorizadas: ${handle.name}. Selecione agora o projeto.`;
+}
+function folderError(error) {
+  console.error("Falha ao selecionar a pasta", error);
+  $("#readError").hidden = false;
+  $("#readError").textContent = `Não foi possível usar a pasta (${error.name}): ${error.message}. Selecione a raiz do projeto, não .spec-engine. Se a janela não abrir, arraste a pasta para a área indicada.`;
+}
+function chooseDirectory(kind) {
+  if (reading) return;
+  $("#readError").hidden = true;
+  $("#sourceStatus").textContent = "Selecione a pasta na janela do sistema. A seleção tradicional fornece um retrato dos arquivos, sem atualização automática.";
+  const input = $(kind === "workspace" ? "#workspaceFiles" : "#sessionFiles");
+  input.value = "";
+  input.click();
+}
+async function loadFiles(kind, files) {
+  if (!files.length) {
+    $("#sourceStatus").textContent = "Nenhuma pasta foi selecionada. Os dados anteriores foram mantidos.";
+    return;
+  }
+  try {
+    await useDirectory(SpecReportFiles.directoryFromFiles(files), kind);
+  } catch (error) {
+    folderError(error);
+  }
+}
+for (const [id, kind] of [["workspaceFiles", "workspace"], ["sessionFiles", "sessions"]]) {
+  $("#" + id).onchange = event => loadFiles(kind, event.target.files);
+  $("#" + id).oncancel = () => { $("#sourceStatus").textContent = "Seleção cancelada. Os dados anteriores foram mantidos."; };
+}
+$("#workspace").onclick = () => chooseDirectory("workspace");
+$("#sessions").onclick = () => chooseDirectory("sessions");
+$("#refresh").onclick = () => isSnapshot() ? chooseDirectory("workspace") : refreshReport();
+auto.onchange = () => { localStorage.setItem("specReportAuto", auto.checked ? "1" : "0"); scheduleRefresh(); };
+const folderDrop = $("#folderDrop");
+folderDrop.ondragover = event => { event.preventDefault(); event.dataTransfer.dropEffect = "copy"; };
+folderDrop.ondrop = async event => {
+  event.preventDefault();
+  if (reading) return;
+  try {
+    const items = [...event.dataTransfer.items].filter(item => item.kind === "file");
+    if (items.length !== 1 || typeof items[0].getAsFileSystemHandle !== "function")
+      throw new Error("Arraste uma única pasta usando Chrome ou Edge atualizado.");
+    // Acquire the handle during the drop event, before yielding to another task.
+    const pending = items[0].getAsFileSystemHandle();
+    const handle = await pending;
+    if (handle?.kind !== "directory") throw new Error("O item arrastado deve ser uma pasta, não um arquivo.");
+    await useDirectory(handle, handle.name === "session-state" ? "sessions" : "workspace");
+  } catch (error) {
+    folderError(error);
+  }
+};
+if (!window.SpecReportFiles) {
+  for (const id of ["workspace", "sessions", "refresh"]) $("#" + id).disabled = true;
+  $("#readError").hidden = false;
+  $("#readError").textContent = "report-data.js não foi carregado. Mantenha esse arquivo ao lado de index.html.";
+}
+if (window.SPEC_REPORT_SERVER && window.SpecReportFiles) {
+  const config = window.SPEC_REPORT_SERVER;
+  workspaceHandle = { name:config.workspace };
+  sessionHandle = config.sessions ? { name:config.sessions } : null;
+  source = new SpecReportFiles.ServerReportSource(config);
+  auto.disabled = false;
+  auto.checked = localStorage.getItem("specReportAuto") !== "0";
+  auto.title = "Busca os arquivos atuais no servidor .NET a cada 30 segundos.";
+  $("#refresh").textContent = "Atualizar agora";
+  $("#folderDrop").hidden = true;
+  $("#workspace").title = $("#sessions").title = "Caminhos configurados ao iniciar o servidor .NET.";
+  refreshReport();
+}
+
+function renderReport(D) {
 
 // ---------- modelo ----------
 const specs = new Map(D.specs.map(s => [s.id, s]));
@@ -252,9 +409,10 @@ for (const e of ACT.events) {
 }
 for (const g of gateRuns.values()) {
   const open = !Number.isFinite(g.end);
-  g.state = !open ? g.status : g.alive === false ? "interrompido" : "em execução";
+  g.state = !open ? g.status : g.alive === false ? "interrompido"
+    : g.alive == null && Date.now() - g.last > 120000 ? "sem confirmação" : "em execução";
   for (const s of g.steps.values()) {
-    if (!Number.isFinite(s.end)) { s.status = g.state === "em execução" ? "em execução" : "interrompido"; s.running = s.status === "em execução"; }
+    if (!Number.isFinite(s.end)) { s.status = g.state === "em execução" ? "em execução" : g.state === "sem confirmação" ? "sem confirmação" : "interrompido"; s.running = s.status === "em execução"; }
     s.ms = (Number.isFinite(s.end) ? s.end : s.running ? Date.now() : s.last) - s.start;
     const p = s.progress.at(-1);
     if (p) {
@@ -269,13 +427,13 @@ for (const g of gateRuns.values()) {
 }
 const gateList = [...gateRuns.values()].sort((a, b) => ((b.state === "em execução") - (a.state === "em execução")) || (b.start - a.start));
 const orphans = (actRest.orphans ?? []).map(o => ({ ...o, start:t(o.start), lastWrite:t(o.lastWrite) }));
-const stepStatusCls = s => ["ok", "cache"].includes(s) ? "ok" : ["em execução", "deadline", "deferred"].includes(s) ? "warn" : "bad";
+const stepStatusCls = s => ["ok", "cache"].includes(s) ? "ok" : ["em execução", "sem confirmação", "deadline", "deferred"].includes(s) ? "warn" : "bad";
 const lastLines = (s, n) => String(s ?? "").split(/\r?\n/).filter(x => x.trim()).slice(-n).join("\n");
 
 // ---------- filtros ----------
 const specSel = $("#spec"), roleSel = $("#role");
 specSel.innerHTML = `<option value="">todas</option>` + D.specs.map(s => `<option>${esc(s.id)}</option>`).join("");
-roleSel.innerHTML += [...new Set([...agents.values()].map(a => a.role))].sort().map(r => `<option>${esc(r)}</option>`).join("");
+roleSel.innerHTML = `<option value="">todos</option>` + [...new Set([...agents.values()].map(a => a.role))].sort().map(r => `<option>${esc(r)}</option>`).join("");
 const params = new URLSearchParams(location.hash.slice(1));
 specSel.value = params.get("spec") ?? (D.specs.find(s => s.state && !["Done"].includes(s.state.phase))?.id ?? "");
 roleSel.value = params.get("role") ?? "";
@@ -286,18 +444,14 @@ gateSel.hidden = !gateList.length;
 gateSel.value = params.get("gate") && gateRuns.has(params.get("gate")) ? params.get("gate") : gateList[0]?.id ?? "";
 gateSel.setAttribute("autocomplete", "off");
 gateSel.onchange = () => sync();
-const auto = $("#auto"); auto.checked = localStorage.getItem("specReportAuto") === "1";
-let timer = null;
-const scheduleReload = () => { clearTimeout(timer); if (auto.checked) timer = setTimeout(() => location.reload(), 30000); };
-auto.onchange = () => { localStorage.setItem("specReportAuto", auto.checked ? "1" : "0"); scheduleReload(); };
 const sync = () => { location.hash = new URLSearchParams({ spec:specSel.value, role:roleSel.value, ...(selected ? { agent:selected } : {}), ...(gateSel.value && gateSel.value !== gateList[0]?.id ? { gate:gateSel.value } : {}) }).toString(); render(); };
 specSel.onchange = () => { selected = null; sync(); }; roleSel.onchange = sync;
-window.addEventListener("hashchange", () => {
+window.onhashchange = () => {
   const p = new URLSearchParams(location.hash.slice(1));
   if (p.get("spec") === specSel.value && p.get("role") === roleSel.value && p.get("agent") === selected && (p.get("gate") ?? gateList[0]?.id ?? "") === gateSel.value) return;
   specSel.value = p.get("spec") ?? ""; roleSel.value = p.get("role") ?? ""; selected = p.get("agent");
   gateSel.value = p.get("gate") && gateRuns.has(p.get("gate")) ? p.get("gate") : gateList[0]?.id ?? ""; render();
-});
+};
 
 // ---------- tabela ordenável ----------
 function table(el, cols, rows, onClick) {
@@ -515,7 +669,8 @@ function renderActivity() {
 
   $("#orphans").innerHTML = orphans.length ? `<div class="muted" style="margin-top:8px">Logs de experimentos sem registro de término (gate anterior à instrumentação):</div>`
     + orphans.sort((a, b) => (b.writing - a.writing) || (b.start - a.start)).map(o => `<div class="live ${o.writing ? "" : "stale"}"><div class="ttl"><b>${esc(o.experiment)}</b><span class="muted">${esc(o.key)}</span>
-      ${o.writing ? `<span class="warn">em execução</span><span>rodando há <b>${dur(now - o.start)}</b></span>` : `<span class="bad">interrompido (log fechado sem registro)</span><span class="muted">iniciado ${hm(o.start)}</span>`}
+      ${o.writing == null ? `<span class="warn">sem confirmação de término ou processo ativo</span><span class="muted">última escrita ${hm(o.lastWrite)}</span>`
+        : o.writing ? `<span class="warn">em execução</span><span>rodando há <b>${dur(now - o.start)}</b></span>` : `<span class="bad">interrompido (log fechado sem registro)</span><span class="muted">iniciado ${hm(o.start)}</span>`}
       <span class="muted">${num(o.bytes / 1024, 1)} KiB</span></div>
       <div class="muted"><code>${esc(o.log)}</code></div>${o.tail ? `<details ${o.writing ? "open" : ""}><summary class="muted">cauda do log</summary><pre>${esc(lastLines(o.tail, 15))}</pre></details>` : ""}</div>`).join("") : "";
 }
@@ -662,9 +817,9 @@ function render() {
     { k:"fi", h:"Findings", num:true, v:x => x.findings?.length ?? 0 },
     { k:"ms", h:"Mensagem", wrap:true, v:x => x.message },
   ], ph);
-  scheduleReload();
 }
 render();
+}
 </script>
 </body>
 </html>

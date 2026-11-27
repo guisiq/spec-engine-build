@@ -15,6 +15,73 @@ dotnet test SpecEngine.sln --no-build --blame-hang --blame-hang-timeout 3m
 
 ### Histórico de ferramentas
 
+#### Servidor .NET local (recomendado)
+
+Na raiz deste repositório, com o SDK .NET 10 instalado:
+
+```powershell
+dotnet run --project report\server\ReportServer.csproj -- --workspace D:\repo\evo-core-suite --port 5087
+```
+
+Abra **http://127.0.0.1:5087/**. O painel carrega automaticamente e consulta os
+arquivos atuais a cada 30 segundos, sem seletor de pastas ou `build-report.ps1`.
+Use **Atualizar agora** para leitura imediata. Mantenha o terminal aberto;
+**Ctrl+C** encerra o servidor. Não abra o HTML por `file://` neste modo.
+
+As sessões são lidas de `%USERPROFILE%\.copilot\session-state` quando a pasta
+existe. Use `--sessions C:\caminho\session-state` para outra localização ou
+`--sessions none` para desabilitar. Os caminhos ficam fixos durante a execução:
+para mudar de projeto, reinicie com outro `--workspace`.
+
+O servidor escuta apenas em `127.0.0.1`, não escreve nos experimentos nem expõe
+um navegador genérico de arquivos. Só disponibiliza arquivos de telemetria dos
+caminhos configurados, rejeita links/reparse points, valida o Host e exige um
+token aleatório por processo para a API, sem CORS. Conteúdo sensível de sessões
+fica restrito ao painel local. Erros aparecem no terminal e no painel; os dados
+anteriores nunca são marcados como atualizados quando a leitura falha.
+
+#### Abertura direta do HTML (alternativa manual)
+
+Abra `report/index.html` diretamente no **Chrome ou Edge** e clique em
+**Selecionar projeto**. Escolha a pasta raiz que contém `.spec-engine` no
+seletor tradicional (`input webkitdirectory`), sem usar `showDirectoryPicker`.
+O navegador pode pedir confirmação para disponibilizar os arquivos à página;
+eles são processados localmente, sem servidor, `data.js` ou `build-report.ps1`.
+Mantenha `report-data.js` ao lado do HTML.
+
+Esse modo representa os arquivos no momento da seleção: **não atualiza
+automaticamente**. Use **Selecionar novamente / atualizar** para obter uma
+nova seleção do projeto e selecione novamente as sessões quando necessário.
+A atualização automática fica desabilitada para não aparentar dados atuais
+ao reler uma seleção antiga.
+
+Como alternativa em Chrome/Edge, arraste a pasta raiz do projeto do Explorador
+para a área indicada no painel. A pasta `session-state` também pode ser
+autorizada por arrastar e soltar. Se ambas as fontes usarem handles de leitura
+contínua, **Auto-atualizar** pode ser ativado para leitura a cada 30 segundos.
+Cancelamentos e erros são informados explicitamente na página.
+
+Para incluir conversa, ferramentas do SDK e métricas do LLM, clique em
+**Sessões Copilot (opcional)** e autorize separadamente
+`%USERPROFILE%\.copilot\session-state`. Sem essa permissão, o journal da engine
+continua disponível, mas não contém todas as chamadas do SDK. Nenhum arquivo
+é enviado a um servidor ou alterado pelo painel.
+
+O cabeçalho distingue **última leitura** de **último evento**. Falhas de leitura
+mantêm os dados anteriores com aviso explícito. Uma linha JSONL final ainda
+incompleta é sinalizada e relida na próxima seleção/leitura; corrupção nas demais linhas
+é erro. O navegador não consulta processos/PIDs nem bloqueios de arquivos:
+gates sem término e sem sinal por mais de dois minutos aparecem como
+**sem confirmação**, não como comprovadamente ativos ou encerrados.
+Os diagnósticos de arquivos e transformação podem ser executados sem dependências:
+`node --test report/report-data.test.js`.
+Para validar também o servidor HTTP real:
+
+```powershell
+dotnet build report\server\ReportServer.csproj
+node --test report\report-data.test.js report\server.test.js
+```
+
 No relatório de execução, a aba **Scripts/terminal** filtra chamadas `engine_script`
 e ferramentas de terminal registradas na sessão Copilot, mostrando comando/código,
 resultado e duração da chamada. O SpecEngine disponibiliza `engine_script` em

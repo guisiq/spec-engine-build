@@ -172,6 +172,7 @@ function Build {
     [IO.File]::WriteAllText($tmp, $sb.ToString(), [Text.UTF8Encoding]::new($false))
     Move-Item -Force $tmp (Join-Path $out 'data.js')
     Copy-Item -Force (Join-Path $PSScriptRoot 'index.html') (Join-Path $out 'index.html')
+    Copy-Item -Force (Join-Path $PSScriptRoot 'report-data.js') (Join-Path $out 'report-data.js')
     Write-Host "[$(Get-Date -Format HH:mm:ss)] Relatório: $(Join-Path $out 'index.html')"
 }
 
