@@ -40,7 +40,8 @@ public sealed record Manifest(string Workspace, string[] AuthorityFiles, SpecDef
     string? RepairPromotionModel = null, int RepairPromotionAfter = 0, ExternalPrerequisite[]? ExternalPrerequisites = null,
     string[]? SnapshotExclude = null, int AddendumTimeoutSeconds = 600, int MaxToolCalls = 100, LocalDecisionSettings? LocalDecision = null,
     int AnalystTunedAfter = 3, bool AutoCommit = false, Dictionary<string, McpServerSettings>? McpServers = null, LoopSettings? Loop = null,
-    string[]? HandoffHeadings = null, Dictionary<string, SpecProfile>? SpecProfiles = null);
+    string[]? HandoffHeadings = null, Dictionary<string, SpecProfile>? SpecProfiles = null,
+    RoleSetDefinition[]? RoleSets = null, GraphDefinition[]? Graphs = null);
 /// <summary>
 /// Operational overrides applied only to the listed specs (for example a large-context model for analysis-heavy specs).
 /// <see cref="Roles"/> replace the manifest entries of the same role; fallbacks and escalation then work as usual.
