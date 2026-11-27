@@ -22,6 +22,9 @@ public sealed record LoopMiddlewareDefinition(string Name, bool Enabled = true, 
 /// <param name="WritableRoots">Extra writable directories or exact file paths for this spec only.</param>
 public sealed record SpecDefinition(string Id, string Scope, string[] Dependencies, string[] Inputs, Criterion[] Criteria,
     string? Parent = null, string[]? WritableRoots = null);
+public sealed record ObjectiveDefinition(string Id, string Goal, string Graph, string[] Specs, decimal? CreditBudget = null,
+    int? MaxWallSeconds = null, string? PostObjectiveGraph = null, int? MaxConsecutiveDiagnosticIterations = null);
+public sealed record GraphModule(string[]? Imports, RoleSetDefinition[]? RoleSets, GraphDefinition[]? Graphs, LoopMiddlewareDefinition[]? Middleware);
 /// <summary>Model and AI-credit limit for one role. MaxAiCredits is enforced by the SDK session and charged by the engine.</summary>
 /// <param name="Escalation">Steps applied once the role (Repairer counts implementer calls too) was invoked AfterCalls times in the spec.</param>
 public sealed record RoleSettings(Role Role, string Model, decimal? MaxAiCredits = null, bool Experimental = false, ModelStep[]? Escalation = null);
@@ -35,7 +38,8 @@ public sealed record Manifest(string Workspace, string[] AuthorityFiles, SpecDef
     string[]? SnapshotExclude = null, int AddendumTimeoutSeconds = 600, int MaxToolCalls = 100, LocalDecisionSettings? LocalDecision = null,
     int AnalystTunedAfter = 3, bool AutoCommit = false, Dictionary<string, McpServerSettings>? McpServers = null, LoopSettings? Loop = null,
     string[]? HandoffHeadings = null, Dictionary<string, SpecProfile>? SpecProfiles = null,
-    RoleSetDefinition[]? RoleSets = null, GraphDefinition[]? Graphs = null, LoopMiddlewareDefinition[]? Middleware = null, string[]? HashIgnore = null);
+    RoleSetDefinition[]? RoleSets = null, GraphDefinition[]? Graphs = null, LoopMiddlewareDefinition[]? Middleware = null, string[]? HashIgnore = null,
+    string[]? Imports = null, ObjectiveDefinition[]? Objectives = null, int MaxSubgraphDepth = 8, int? MaxConsecutiveDiagnosticIterations = null);
 public sealed record SpecProfile(string[] Specs, RoleSettings[]? Roles = null, int? ContextChars = null, int? MaxToolCalls = null,
     string[]? AuthorityWrites = null, decimal? CreditBudget = null);
 public sealed record McpServerSettings(string Type, string[] Tools, string? Command = null, string[]? Args = null, string? Url = null,
