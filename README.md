@@ -92,6 +92,7 @@ Execuções dos gates aparecem separadamente na tabela de verificações.
 
 | Plano | Componente | Arquivo |
 |---|---|---|
+| Kit Base | Funcionamento base do orquestrador (manifesto base com modelos `mai-code-2` / `mai-code-2-flash` e família `gemini-4-argon` / `carbon` / `hydrogen` / `neon`, protocolo, template de análise, gates com prazo e sandbox) | `templates/orchestrator/` |
 | §3, §6 | Máquina de estados, revisão independente, prova por hash de conteúdo, envelope por invocação | `src/SpecEngine/Engine.cs`, `Contracts.cs` |
 | §5 Recuperação | Journal append-only (intenção → resultado), cauda truncada descartada, `recovery.json` com operações não confirmadas reobservadas | `Storage.cs` |
 | §5 Continuidade | `progress.jsonl` (hash base/resultado, arquivos alterados, diagnósticos, hipóteses descartadas, próxima ação) | `Engine.cs` |

@@ -1,0 +1,319 @@
+{
+  "workspace": ".",
+  "authorityFiles": [
+    "plano.base.md",
+    "protocolo.base.md"
+  ],
+  "specs": [
+    {
+      "id": "PROJ-001-bootstrap",
+      "scope": "PROJ",
+      "dependencies": [],
+      "inputs": [
+        "spec.base.md"
+      ],
+      "criteria": [
+        {
+          "id": "A1",
+          "description": "A solução principal compila em Release e os testes unitários passam no gate solution.",
+          "verifyIds": [
+            "solution"
+          ]
+        },
+        {
+          "id": "A2",
+          "description": "Os experimentos ativos passam na validação e execução com cache no gate research.",
+          "verifyIds": [
+            "research"
+          ]
+        }
+      ]
+    }
+  ],
+  "verification": [
+    {
+      "id": "solution",
+      "fileName": "dotnet",
+      "arguments": [
+        "run",
+        "gates/dotnet-solution.cs"
+      ],
+      "timeoutSeconds": 900,
+      "required": true
+    },
+    {
+      "id": "research",
+      "fileName": "dotnet",
+      "arguments": [
+        "run",
+        "gates/research-experiments.cs"
+      ],
+      "timeoutSeconds": 21600,
+      "required": true
+    }
+  ],
+  "writableRoots": [
+    "lib",
+    "experiments",
+    "analysis",
+    "literatura.md",
+    "carry-forward.md",
+    "loop/next.json"
+  ],
+  "maxAttempts": 10,
+  "contextChars": 164000,
+  "agentTimeoutSeconds": 3600,
+  "model": "mai-code-2",
+  "copilotPath": "copilot",
+  "sandboxImage": "evo-spec-sandbox@sha256:7082eb46d9db9b30a43593d68f7e21fd5ed607aeb7fd3985f6e57c9b6ee81eaa",
+  "roles": [
+    {
+      "role": "Implementer",
+      "model": "mai-code-2",
+      "experimental": false,
+      "escalation": [
+        {
+          "afterCalls": 4,
+          "model": "gemini-4-hydrogen"
+        },
+        {
+          "afterCalls": 8,
+          "model": "gemini-4-neon"
+        }
+      ]
+    },
+    {
+      "role": "Reviewer",
+      "model": "mai-code-2-flash",
+      "experimental": false,
+      "escalation": [
+        {
+          "afterCalls": 2,
+          "model": "gemini-4-argon"
+        }
+      ]
+    },
+    {
+      "role": "Architect",
+      "model": "gemini-4-carbon",
+      "experimental": false,
+      "escalation": [
+        {
+          "afterCalls": 2,
+          "model": "gemini-4-neon"
+        }
+      ]
+    },
+    {
+      "role": "Analyst",
+      "model": "gemini-4-carbon",
+      "experimental": false,
+      "escalation": [
+        {
+          "afterCalls": 2,
+          "model": "gemini-4-neon"
+        }
+      ]
+    }
+  ],
+  "creditBudget": 560,
+  "analyzeEvery": 2,
+  "maxAnalystRuns": 5,
+  "repairPromotionAfter": 0,
+  "snapshotExclude": [
+    "runs"
+  ],
+  "addendumTimeoutSeconds": 600,
+  "maxToolCalls": 400,
+  "analystTunedAfter": 3,
+  "autoCommit": true,
+  "mcpServers": {
+    "huggingface": {
+      "type": "http",
+      "tools": [
+        "hf_whoami",
+        "hub_repo_search",
+        "hub_repo_details",
+        "hf_fs"
+      ],
+      "url": "https://huggingface.co/mcp",
+      "headers": {
+        "Authorization": "Bearer ${env:HF_TOKEN}"
+      },
+      "timeoutMs": 60000
+    },
+    "arxiv": {
+      "type": "stdio",
+      "tools": [
+        "search_papers",
+        "semantic_search",
+        "get_abstract",
+        "download_paper",
+        "list_papers",
+        "read_paper",
+        "get_paper_outline",
+        "read_paper_section",
+        "search_paper_text",
+        "citation_graph"
+      ],
+      "command": "uvx",
+      "args": [
+        "arxiv-mcp-server==0.8.2",
+        "--storage-path",
+        "runs/arxiv"
+      ],
+      "timeoutMs": 120000
+    }
+  },
+  "loop": {
+    "scope": "PROJ",
+    "idPrefix": "PROJ-I",
+    "proposalFile": "loop/next.json",
+    "specRoot": "specs",
+    "analysisTemplate": "analysis-template.md",
+    "commonInputs": [],
+    "verifyIds": [
+      "solution",
+      "research"
+    ],
+    "analysisAcceptance": [
+      "analysis/iter-NN.md existe e todo número citado referencia runs/.",
+      "carry-forward.md atualizado com a decisão da iteração.",
+      "loop/next.json com a iteração seguinte, decisão justificada por evidências, passa no gate research."
+    ],
+    "maxIterations": 30,
+    "approvalRequiredFor": [
+      "ScaleUp"
+    ]
+  },
+  "specProfiles": {
+    "replanejamento": {
+      "specs": [],
+      "roles": [
+        {
+          "role": "Implementer",
+          "model": "gemini-4-neon",
+          "experimental": false
+        },
+        {
+          "role": "Reviewer",
+          "model": "gemini-4-neon",
+          "experimental": false
+        },
+        {
+          "role": "Architect",
+          "model": "gemini-4-neon",
+          "experimental": false
+        },
+        {
+          "role": "Analyst",
+          "model": "gemini-4-neon",
+          "experimental": false
+        }
+      ],
+      "contextChars": 480000,
+      "maxToolCalls": 800,
+      "authorityWrites": [
+        "plano.base.md",
+        "protocolo.base.md"
+      ],
+      "creditBudget": 1900
+    },
+    "contexto-grande": {
+      "specs": [],
+      "roles": [
+        {
+          "role": "Implementer",
+          "model": "gemini-4-carbon",
+          "experimental": false,
+          "escalation": [
+            {
+              "afterCalls": 4,
+              "model": "gemini-4-neon"
+            }
+          ]
+        },
+        {
+          "role": "Reviewer",
+          "model": "gemini-4-argon",
+          "experimental": false,
+          "escalation": [
+            {
+              "afterCalls": 2,
+              "model": "gemini-4-carbon"
+            }
+          ]
+        },
+        {
+          "role": "Architect",
+          "model": "gemini-4-carbon",
+          "experimental": false
+        },
+        {
+          "role": "Analyst",
+          "model": "gemini-4-carbon",
+          "experimental": false,
+          "escalation": [
+            {
+              "afterCalls": 2,
+              "model": "gemini-4-neon"
+            }
+          ]
+        }
+      ],
+      "contextChars": 960000,
+      "maxToolCalls": 800,
+      "creditBudget": 1200
+    },
+    "contexto-grande-economico": {
+      "specs": [],
+      "roles": [
+        {
+          "role": "Implementer",
+          "model": "mai-code-2-flash",
+          "experimental": false,
+          "escalation": [
+            {
+              "afterCalls": 3,
+              "model": "mai-code-2"
+            },
+            {
+              "afterCalls": 6,
+              "model": "gemini-4-hydrogen"
+            }
+          ]
+        },
+        {
+          "role": "Reviewer",
+          "model": "mai-code-2-flash",
+          "experimental": false,
+          "escalation": [
+            {
+              "afterCalls": 2,
+              "model": "gemini-4-argon"
+            }
+          ]
+        },
+        {
+          "role": "Architect",
+          "model": "gemini-4-carbon",
+          "experimental": false
+        },
+        {
+          "role": "Analyst",
+          "model": "gemini-4-carbon",
+          "experimental": false,
+          "escalation": [
+            {
+              "afterCalls": 2,
+              "model": "gemini-4-neon"
+            }
+          ]
+        }
+      ],
+      "contextChars": 480000,
+      "maxToolCalls": 800,
+      "creditBudget": 2400
+    }
+  }
+}

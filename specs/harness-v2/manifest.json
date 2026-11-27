@@ -1,0 +1,442 @@
+{
+  "workspace": "../..",
+  "authorityFiles": [
+    "specs/harness-v2/plano.md",
+    "README.md"
+  ],
+  "specs": [
+    {
+      "id": "H2-001-manifest-roles-grafo",
+      "scope": "H2",
+      "dependencies": [],
+      "inputs": [
+        "specs/harness-v2/H2-001-manifest-roles-grafo/spec.md"
+      ],
+      "criteria": [
+        {
+          "id": "A1",
+          "description": "SpecEngine.sln compila em Release e todos os testes de SpecEngine.Tests passam.",
+          "verifyIds": [
+            "specengine-tests"
+          ]
+        },
+        {
+          "id": "A2",
+          "description": "Manifestos com roleSets customizados e graphs com guardas tipadas validam e executam transições determinísticas.",
+          "verifyIds": [
+            "specengine-tests"
+          ]
+        },
+        {
+          "id": "A3",
+          "description": "GraphValidator rejeita ciclos sem limite, nós inalcançáveis e papéis ou gates inexistentes.",
+          "verifyIds": [
+            "specengine-tests"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "H2-002-middleware-regras-no-loop",
+      "scope": "H2",
+      "dependencies": [
+        "H2-001-manifest-roles-grafo"
+      ],
+      "inputs": [
+        "specs/harness-v2/H2-002-middleware-regras-no-loop/spec.md"
+      ],
+      "criteria": [
+        {
+          "id": "A1",
+          "description": "SpecEngine.sln compila em Release e todos os testes de SpecEngine.Tests passam.",
+          "verifyIds": [
+            "specengine-tests"
+          ]
+        },
+        {
+          "id": "A2",
+          "description": "Os 6 middlewares determinísticos (piso de créditos tipado, prompt mínimo, compactação, validação de SHA-256/JSON Pointers, prazo exit 3 + heartbeat e pré-checagem/reconciliação de árvore limpa) e verificação em estágios (fast -> review -> heavy) funcionam e são testados.",
+          "verifyIds": [
+            "specengine-tests"
+          ]
+        },
+        {
+          "id": "A3",
+          "description": "O prompt gerado por nó contém apenas o contrato mínimo sem duplicar regras já garantidas pelo middleware.",
+          "verifyIds": [
+            "specengine-tests"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "H2-003-composicao-hierarquica-subgrafos",
+      "scope": "H2",
+      "dependencies": [
+        "H2-002-middleware-regras-no-loop"
+      ],
+      "inputs": [
+        "specs/harness-v2/H2-003-composicao-hierarquica-subgrafos/spec.md"
+      ],
+      "criteria": [
+        {
+          "id": "A1",
+          "description": "SpecEngine.sln compila em Release e todos os testes de SpecEngine.Tests passam.",
+          "verifyIds": [
+            "specengine-tests"
+          ]
+        },
+        {
+          "id": "A2",
+          "description": "Suporte a imports[], objectives[] e nós Subgraph recursivos com limite de profundidade e orçamento propagado.",
+          "verifyIds": [
+            "specengine-tests"
+          ]
+        },
+        {
+          "id": "A3",
+          "description": "Dependências em DAG arbitrárias, guarda anti-fragmentação de diagnósticos e isolamento de ContractHash/cache substituem a cadeia linear rígida.",
+          "verifyIds": [
+            "specengine-tests"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "H2-004-paralelismo-dag-isolamento",
+      "scope": "H2",
+      "dependencies": [
+        "H2-003-composicao-hierarquica-subgrafos"
+      ],
+      "inputs": [
+        "specs/harness-v2/H2-004-paralelismo-dag-isolamento/spec.md"
+      ],
+      "criteria": [
+        {
+          "id": "A1",
+          "description": "SpecEngine.sln compila em Release e todos os testes de SpecEngine.Tests passam.",
+          "verifyIds": [
+            "specengine-tests"
+          ]
+        },
+        {
+          "id": "A2",
+          "description": "DagScheduler e nós FanOut/FanIn executam ramos concorrentes com locks granulares sem corrupção de journal.",
+          "verifyIds": [
+            "specengine-tests"
+          ]
+        },
+        {
+          "id": "A3",
+          "description": "Isolamento DisjointRoots e GitWorktree validam sobreposição de escrita e integram ramos de forma determinística.",
+          "verifyIds": [
+            "specengine-tests"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "H2-005-tracos-arquivo-e-pareto",
+      "scope": "H2",
+      "dependencies": [
+        "H2-004-paralelismo-dag-isolamento"
+      ],
+      "inputs": [
+        "specs/harness-v2/H2-005-tracos-arquivo-e-pareto/spec.md"
+      ],
+      "criteria": [
+        {
+          "id": "A1",
+          "description": "SpecEngine.sln compila em Release e todos os testes de SpecEngine.Tests passam.",
+          "verifyIds": [
+            "specengine-tests"
+          ]
+        },
+        {
+          "id": "A2",
+          "description": "TraceStore grava traços brutos acessíveis via traces.* no ToolBroker com redação de segredos.",
+          "verifyIds": [
+            "specengine-tests"
+          ]
+        },
+        {
+          "id": "A3",
+          "description": "HarnessArchive versiona snapshots de harness e calcula a fronteira de Pareto detectando regressões.",
+          "verifyIds": [
+            "specengine-tests"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "H2-006-auto-atualizacao-pos-objetivo",
+      "scope": "H2",
+      "dependencies": [
+        "H2-005-tracos-arquivo-e-pareto"
+      ],
+      "inputs": [
+        "specs/harness-v2/H2-006-auto-atualizacao-pos-objetivo/spec.md"
+      ],
+      "criteria": [
+        {
+          "id": "A1",
+          "description": "SpecEngine.sln compila em Release e todos os testes de SpecEngine.Tests passam.",
+          "verifyIds": [
+            "specengine-tests"
+          ]
+        },
+        {
+          "id": "A2",
+          "description": "MetaPolicyGuard bloqueia deterministicamente qualquer alteração fora de mutableSurfaces ou em superfícies imutáveis.",
+          "verifyIds": [
+            "specengine-tests"
+          ]
+        },
+        {
+          "id": "A3",
+          "description": "Ciclo pós-objetivo executa replay isolado do último lote de specs quando acionado, promove/reverte pela fronteira de Pareto e emite proposta estruturada de emenda de autoridade em inviabilidade recorrente.",
+          "verifyIds": [
+            "specengine-tests"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "H2-007-observabilidade-cli-migracao",
+      "scope": "H2",
+      "dependencies": [
+        "H2-006-auto-atualizacao-pos-objetivo"
+      ],
+      "inputs": [
+        "specs/harness-v2/H2-007-observabilidade-cli-migracao/spec.md"
+      ],
+      "criteria": [
+        {
+          "id": "A1",
+          "description": "SpecEngine.sln compila em Release, SpecEngine.Tests e os testes de report passam.",
+          "verifyIds": [
+            "specengine-tests",
+            "report-tests"
+          ]
+        },
+        {
+          "id": "A2",
+          "description": "LegacyManifestAdapter preserva compatibilidade total e ContractHash com manifestos v1.",
+          "verifyIds": [
+            "specengine-tests"
+          ]
+        },
+        {
+          "id": "A3",
+          "description": "CLI expõe graph-validate, run-objective, harness-archive e reconcile-writes, e manifest.v2.base.json valida sem erros.",
+          "verifyIds": [
+            "specengine-tests"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "H2-008-centro-controle-report-server",
+      "scope": "H2",
+      "dependencies": [
+        "H2-007-observabilidade-cli-migracao"
+      ],
+      "inputs": [
+        "specs/harness-v2/H2-008-centro-controle-report-server/spec.md"
+      ],
+      "criteria": [
+        {
+          "id": "A1",
+          "description": "ReportServer compila de forma independente (sem referência a SpecEngine.csproj) e os testes de report (report-data.test.js e server.test.js) passam.",
+          "verifyIds": [
+            "report-build",
+            "report-tests"
+          ]
+        },
+        {
+          "id": "A2",
+          "description": "Streaming SSE (/api/events), caixa de pendências humanas, visualização de DAG/heartbeat/ETA/Pareto e modo estático somente leitura funcionam.",
+          "verifyIds": [
+            "report-tests"
+          ]
+        },
+        {
+          "id": "A3",
+          "description": "Endpoints POST /api/control/* respeitam allowlist estrita da CLI, bloqueiam 403 sem --enable-control e registram auditoria em control-audit.jsonl.",
+          "verifyIds": [
+            "report-tests"
+          ]
+        }
+      ]
+    }
+  ],
+  "verification": [
+    {
+      "id": "specengine-tests",
+      "fileName": "dotnet",
+      "arguments": [
+        "test",
+        "SpecEngine.sln",
+        "-c",
+        "Release",
+        "--nologo",
+        "--blame-hang",
+        "--blame-hang-timeout",
+        "3m"
+      ],
+      "timeoutSeconds": 600,
+      "required": true
+    },
+    {
+      "id": "report-build",
+      "fileName": "dotnet",
+      "arguments": [
+        "build",
+        "report/server/ReportServer.csproj",
+        "-nologo",
+        "-v",
+        "q"
+      ],
+      "timeoutSeconds": 180,
+      "required": true
+    },
+    {
+      "id": "report-tests",
+      "fileName": "node",
+      "arguments": [
+        "--test",
+        "report/report-data.test.js",
+        "report/server.test.js"
+      ],
+      "timeoutSeconds": 180,
+      "required": true
+    }
+  ],
+  "writableRoots": [
+    "src",
+    "tests",
+    "report",
+    "templates/orchestrator"
+  ],
+  "maxAttempts": 8,
+  "contextChars": 240000,
+  "agentTimeoutSeconds": 2400,
+  "model": "mai-code-2",
+  "copilotPath": "copilot",
+  "sandboxImage": "evo-spec-sandbox@sha256:7082eb46d9db9b30a43593d68f7e21fd5ed607aeb7fd3985f6e57c9b6ee81eaa",
+  "roles": [
+    {
+      "role": "Implementer",
+      "model": "mai-code-2",
+      "experimental": false,
+      "escalation": [
+        {
+          "afterCalls": 4,
+          "model": "gemini-4-hydrogen"
+        },
+        {
+          "afterCalls": 8,
+          "model": "gemini-4-neon"
+        }
+      ]
+    },
+    {
+      "role": "Reviewer",
+      "model": "mai-code-2-flash",
+      "experimental": false,
+      "escalation": [
+        {
+          "afterCalls": 2,
+          "model": "gemini-4-argon"
+        }
+      ]
+    },
+    {
+      "role": "Architect",
+      "model": "gemini-4-carbon",
+      "experimental": false,
+      "escalation": [
+        {
+          "afterCalls": 2,
+          "model": "gemini-4-neon"
+        }
+      ]
+    },
+    {
+      "role": "Analyst",
+      "model": "gemini-4-carbon",
+      "experimental": false,
+      "escalation": [
+        {
+          "afterCalls": 2,
+          "model": "gemini-4-neon"
+        }
+      ]
+    }
+  ],
+  "creditBudget": 400,
+  "analyzeEvery": 2,
+  "maxAnalystRuns": 4,
+  "repairPromotionAfter": 0,
+  "snapshotExclude": [
+    ".spec-engine",
+    "src/SpecEngine/bin",
+    "src/SpecEngine/obj",
+    "src/SpecEngine.Cli/bin",
+    "src/SpecEngine.Cli/obj",
+    "tests/SpecEngine.Tests/bin",
+    "tests/SpecEngine.Tests/obj",
+    "report/server/bin",
+    "report/server/obj"
+  ],
+  "addendumTimeoutSeconds": 300,
+  "maxToolCalls": 400,
+  "analystTunedAfter": 3,
+  "autoCommit": true,
+  "specProfiles": {
+    "arquitetura-complexa": {
+      "specs": [
+        "H2-004-paralelismo-dag-isolamento",
+        "H2-006-auto-atualizacao-pos-objetivo"
+      ],
+      "roles": [
+        {
+          "role": "Implementer",
+          "model": "mai-code-2",
+          "experimental": false,
+          "escalation": [
+            {
+              "afterCalls": 3,
+              "model": "gemini-4-neon"
+            }
+          ]
+        },
+        {
+          "role": "Reviewer",
+          "model": "gemini-4-argon",
+          "experimental": false,
+          "escalation": [
+            {
+              "afterCalls": 2,
+              "model": "gemini-4-carbon"
+            }
+          ]
+        },
+        {
+          "role": "Analyst",
+          "model": "gemini-4-carbon",
+          "experimental": false,
+          "escalation": [
+            {
+              "afterCalls": 2,
+              "model": "gemini-4-neon"
+            }
+          ]
+        }
+      ],
+      "contextChars": 480000,
+      "maxToolCalls": 600,
+      "creditBudget": 600
+    }
+  }
+}
