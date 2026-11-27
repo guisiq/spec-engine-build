@@ -15,6 +15,7 @@ public static class GraphValidator
             Resolve(roleSet, new HashSet<string>(StringComparer.Ordinal));
         }
 
+        ValidateMiddlewares(manifest.Middleware);
         var graphs = manifest.Graphs ?? [];
         if (graphs.Select(g => g.Id).Distinct(StringComparer.Ordinal).Count() != graphs.Length)
             throw new InvalidDataException("graphs contém identificador duplicado.");
@@ -56,11 +57,22 @@ public static class GraphValidator
                 if (!tools.Contains(tool)) throw new InvalidDataException($"Papel '{role.Id}' referencia ferramenta inexistente '{tool}'.");
         }
 
+        void ValidateMiddlewares(LoopMiddlewareDefinition[]? definitions)
+        {
+            if (definitions is null) return;
+            var names = new HashSet<string>(["credit-floor", "minimal-prompt", "tool-compaction", "invariant-verifier", "cooperative-deadline", "clean-worktree"], StringComparer.Ordinal);
+            if (definitions.Any(m => !names.Contains(m.Name)) || definitions.Select(m => m.Name).Distinct(StringComparer.Ordinal).Count() != definitions.Length)
+                throw new InvalidDataException("middleware contém nome desconhecido ou duplicado.");
+            if (definitions.Any(m => m.CreditFloor <= 0 || m.MaxOutputChars <= 0 || m.HandoffMaxBytes <= 0 || m.HeartbeatTimeoutSeconds <= 0 || m.TargetPaths?.Any(string.IsNullOrWhiteSpace) == true))
+                throw new InvalidDataException("middleware contém parâmetro inválido.");
+        }
+
         void ValidateGraph(GraphDefinition graph)
         {
             if (string.IsNullOrWhiteSpace(graph.Id)) throw new InvalidDataException("Grafo exige id.");
             if (!byId.TryGetValue(graph.RoleSet, out var roleSet)) throw new InvalidDataException($"Grafo '{graph.Id}' referencia roleSet inexistente '{graph.RoleSet}'.");
             var roles = Resolve(roleSet, new HashSet<string>(StringComparer.Ordinal));
+            ValidateMiddlewares(graph.Middleware);
             var nodes = graph.Nodes.ToDictionary(n => n.Id, StringComparer.Ordinal);
             if (nodes.Count != graph.Nodes.Length || graph.Nodes.Any(n => string.IsNullOrWhiteSpace(n.Id)))
                 throw new InvalidDataException($"Grafo '{graph.Id}' contém nós vazios ou duplicados.");
@@ -102,7 +114,7 @@ public static class GraphValidator
             {
                 if (!nodes.ContainsKey(edge.From) || !nodes.ContainsKey(edge.To))
                     throw new InvalidDataException($"Grafo '{graph.Id}': aresta '{edge.From}' -> '{edge.To}' referencia nó inexistente.");
-                if (edge.Guard is { } guard && guard is not null)
+                if (edge.Guard is { } guard)
                 {
                     var predicates = (guard.Verdict.HasValue ? 1 : 0) + (guard.GateOk.HasValue ? 1 : 0) + (guard.ExitCode.HasValue ? 1 : 0) +
                         (guard.NodeVisits.HasValue ? 1 : 0) + (guard.RemainingCredits.HasValue ? 1 : 0) + (guard.OpenFindings.HasValue ? 1 : 0);

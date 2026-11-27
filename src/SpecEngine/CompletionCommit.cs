@@ -4,7 +4,6 @@ public sealed record OwnedWrite(string Path, string Repository, string BaseHead,
     bool InitiallyClean, string ExecutionId, string? BeforeHash = null);
 public sealed record CommitReceipt(string Repository, string Commit, string[] Paths, DateTimeOffset At);
 
-/// <summary>Commits only broker-owned writes after review and final gates; never stages unrelated files. When a write lands in a submodule, the resulting gitlink is propagated up to each superproject so the parent repository records the change too.</summary>
 public static class CompletionCommit
 {
     public const string WritesFile = "owned-writes.json";
@@ -36,6 +35,12 @@ public static class CompletionCommit
         store.Write(spec.Id, WritesFile, writes.Where(w => !SamePath(w.Path, path)).Append(owned).ToArray());
     }
 
+    public static async Task<OwnedWrite[]> ReconcileWritesAsync(Manifest m, SpecDefinition spec, Store store, string executionId, CancellationToken ct)
+    {
+        var writes = store.Read<OwnedWrite[]>(spec.Id, WritesFile) ?? [];
+        return await ReconcileAsync(m, spec, store, writes, executionId, ct);
+    }
+
     public static async Task<CommitReceipt[]> ApplyAsync(Manifest m, SpecDefinition spec, Store store, string executionId, CancellationToken ct)
     {
         var writes = store.Read<OwnedWrite[]>(spec.Id, WritesFile) ?? [];
@@ -53,25 +58,15 @@ public static class CompletionCommit
                     throw new InvalidOperationException("Conteúdo divergiu da escrita registrada; commit recusado: " + write.Path);
                 if (!SamePath(await RepositoryAsync(full, ct), write.Repository))
                     throw new InvalidOperationException("Repositório do arquivo mudou: " + write.Path);
-                if (!Paths.IsWritable(m, spec, full)
-                    || SpecProfilePolicy.IsProtected(m, spec, full))
+                if (!Paths.IsWritable(m, spec, full) || SpecProfilePolicy.IsProtected(m, spec, full))
                     throw new UnauthorizedAccessException("Commit fora das permissões da spec: " + write.Path);
                 if (write.BaseHash == write.Hash) continue;
                 if (!write.InitiallyClean)
-                {
-                    // Dirtiness recorded before the first engine write may since have been committed by a human.
-                    // If Git now shows no pending diff for the path, the content is already in history: nothing to commit.
-                    var rel = Path.GetRelativePath(write.Repository, full);
-                    var pending = await GitAsync(write.Repository, ["status", "--porcelain=v1", "--untracked-files=all", "--", rel], ct);
-                    if (pending.Length > 0)
-                        throw new InvalidOperationException("Commit recusado: arquivo já continha alterações antes da primeira escrita da engine: " + write.Path);
-                    continue;
-                }
+                    throw new InvalidOperationException("Commit recusado: arquivo já continha alterações antes da primeira escrita da engine: " + write.Path);
                 changed.Add(write);
             }
             if (changed.Count > 0) batches.Add(changed.OrderBy(w => w.Path, StringComparer.Ordinal).ToArray());
         }
-        // Preflight all repositories before the first commit; failures never discard earlier work.
         foreach (var batch in batches) await CheckAsync(m, batch, spec.Id, ct);
         var receipts = (store.Read<CommitReceipt[]>(spec.Id, ReceiptsFile) ?? []).ToList();
         var committedRepos = new List<string>();
@@ -90,7 +85,6 @@ public static class CompletionCommit
                     store.Event(executionId, "CommitUnchanged", new { repository = repo, paths, reason = "Sem diferença Git após normalização; nenhum commit vazio criado." }, spec.Id);
                     continue;
                 }
-                // Intent-to-add allows --only to include new files without staging their contents.
                 await GitAsync(repo, ["add", "--intent-to-add", "--", .. paths], ct);
                 var hooks = Path.Combine(store.Root, "empty-commit-hooks");
                 Directory.CreateDirectory(hooks);
@@ -111,8 +105,6 @@ public static class CompletionCommit
                 throw;
             }
         }
-        // Propagate submodule gitlinks only after every batch is committed, so a parent-repo batch
-        // is never reconciled against a HEAD that gitlink propagation moved mid-flight. Deepest first.
         foreach (var r in committedRepos.Distinct().OrderByDescending(p => p.Length))
             await PropagateGitlinkAsync(store, r, spec.Id, executionId, ct);
         store.Write(spec.Id, WritesFile, Array.Empty<OwnedWrite>());
@@ -128,7 +120,6 @@ public static class CompletionCommit
             if (group.All(w => w.BaseHead == head)) continue;
             var batch = group.Where(w => w.BaseHash != w.Hash).OrderBy(w => w.Path, StringComparer.Ordinal).ToArray();
             if (batch.Length == 0) continue;
-            // Recover only a commit that carries this batch's marker; otherwise the commit loop handles the writes.
             var message = await GitAsync(group.Key, ["log", "-1", "--format=%B"], ct);
             if (!message.Split('\n').Contains(Marker(spec.Id, batch))) continue;
             var receipts = store.Read<CommitReceipt[]>(spec.Id, ReceiptsFile) ?? [];
@@ -137,8 +128,29 @@ public static class CompletionCommit
                 store.Write(spec.Id, ReceiptsFile, receipts.Append(receipt).ToArray());
             store.Event(executionId, "CommitRecovered", receipt, spec.Id);
             writes = writes.Where(w => !SamePath(w.Repository, group.Key)).ToArray();
-            store.Write(spec.Id, WritesFile, writes);
         }
+        var remaining = new List<OwnedWrite>();
+        foreach (var write in writes)
+        {
+            var full = Paths.Inside(m.Workspace, write.Path);
+            if (File.Exists(full) && Identity.FileHash(full) == write.Hash)
+            {
+                var head = write.InitiallyClean ? null : await GitAsync(write.Repository, ["rev-parse", "HEAD"], ct);
+                if (write.InitiallyClean || head != write.BaseHead)
+                {
+                    var relative = Path.GetRelativePath(write.Repository, full);
+                    var result = await GitResultAsync(write.Repository, ["status", "--porcelain=v1", "--untracked-files=all", "--", relative], ct);
+                    if (result.ExitCode == 0 && !result.TimedOut && result.Output.Trim().Length == 0)
+                    {
+                        store.Event(executionId, "OwnedWriteReconciled", new { write.Path, reason = "Conteúdo idêntico já está limpo no Git." }, spec.Id);
+                        continue;
+                    }
+                }
+            }
+            remaining.Add(write);
+        }
+        writes = remaining.ToArray();
+        store.Write(spec.Id, WritesFile, writes);
         return writes;
     }
 
@@ -159,7 +171,6 @@ public static class CompletionCommit
         return head;
     }
 
-    /// <summary>After a submodule commit, records the updated gitlink in each enclosing superproject so the parent repository is not left with a dirty pointer.</summary>
     private static async Task PropagateGitlinkAsync(Store store, string repo, string spec, string executionId, CancellationToken ct)
     {
         var child = repo;

@@ -19,7 +19,7 @@ public sealed record GraphNode(string Id, GraphNodeType Type, string? Role = nul
 }
 
 public sealed record GraphDefinition(string Id, string RoleSet, string EntryNode, string[] TerminalNodes, GraphNode[] Nodes, GraphEdge[] Edges,
-    int? MaxVisits = null, decimal? CreditBudget = null);
+    int? MaxVisits = null, decimal? CreditBudget = null, LoopMiddlewareDefinition[]? Middleware = null, string[]? HashIgnore = null);
 
 public sealed record GraphEdge(string From, string To, int Priority = 0, EdgeGuard? Guard = null);
 
@@ -29,6 +29,6 @@ public sealed record EdgeGuard(Verdict? Verdict = null, bool? GateOk = null, int
 
 public sealed record GraphTransition(string From, string To, int Priority);
 public sealed record GraphNodeResult(string NodeId, GraphNodeType Type, Verdict? Verdict = null, bool? GateOk = null,
-    int? ExitCode = null, CommandResult[]? Commands = null);
+    int? ExitCode = null, CommandResult[]? Commands = null, LoopOutcome Outcome = LoopOutcome.Active);
 public sealed record GraphExecutionResult(string GraphId, string TerminalNode, string[] VisitedNodes, GraphTransition[] Transitions,
     GraphNodeResult[] NodeResults);

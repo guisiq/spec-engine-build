@@ -36,15 +36,12 @@ public static partial class Redaction
     }
 }
 
-/// <summary>
-/// Single mediation point for agent and script tool calls. Every call is validated against role, spec, declared
-/// script capabilities and budget, and journaled as intent → outcome so interrupted effects can be reconciled.
-/// </summary>
 public sealed class ToolBroker(Manifest manifest, SpecDefinition spec, Role role, Store store, string executionId,
     ILocalDecisionEngine? decisions = null, MemoryCatalog? memory = null, int maxCalls = 100)
 {
     private int calls;
     private readonly SemaphoreSlim gate = new(1, 1);
+    public Func<string, string, CancellationToken, Func<Task<string>>, Task<string>>? Middleware { get; init; }
     private static readonly ToolDescriptor[] All =
     [
         new("files.list", "{path: relative directory}", ToolEffect.Read, "Lista entradas visíveis de um diretório do workspace."),
@@ -93,7 +90,9 @@ public sealed class ToolBroker(Manifest manifest, SpecDefinition spec, Role role
             var watch = Stopwatch.StartNew();
             try
             {
-                var result = await ExecuteAsync(name, args, ct);
+                var result = Middleware is null
+                    ? await ExecuteAsync(name, args, ct)
+                    : await Middleware(name, arguments, ct, () => ExecuteAsync(name, args, ct));
                 store.Event(executionId, "ToolCompleted", new { callId, name, resultHash = Identity.Text(result), elapsedMs = watch.ElapsedMilliseconds }, spec.Id);
                 return result;
             }
