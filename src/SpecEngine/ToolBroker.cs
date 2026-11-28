@@ -50,6 +50,7 @@ public sealed class ToolBroker(Manifest manifest, SpecDefinition spec, Role role
     public static readonly string[] Names = All.Select(d => d.Name).ToArray();
     public object Describe() => new { tools = Catalog.Select(d => new { name = d.Name, args = d.Args, effect = d.Effect.ToString().ToLowerInvariant(), d.Description, d.Version }) };
     public ToolDescriptor Descriptor(string name) => All.SingleOrDefault(d => d.Name == name && Available(d)) ?? throw new InvalidDataException("Ferramenta desconhecida ou indisponivel: " + name);
+    public void Event(string kind, object data) => store.Event(executionId, kind, data, spec.Id);
 
     public async Task<string> CallAsync(string name, string arguments, CancellationToken ct, ScriptDeclaration? script = null)
     {

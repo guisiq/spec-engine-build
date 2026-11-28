@@ -1,4 +1,5 @@
 using System.Text.Json;
+using GitHub.Copilot;
 using Microsoft.Extensions.AI;
 using SpecEngine;
 using SpecEngine.Cli;
@@ -45,6 +46,27 @@ public sealed class CopilotStructuredFunctionTests
  public async Task SubmissaoDiretaContinuaTipadaEObrigatoria()
  {
   using var f=new Fixture();var broker=new ToolBroker(f.Manifest,f.Manifest.Specs[0],Role.Implementer,new Store(f.Root),"submit-direto");var capture=new CopilotSubmission(f.Manifest.Specs[0],Role.Implementer);var submit=Function(CopilotAgentTools.Create(Request(f,Role.Implementer,"submit-direto"),broker,capture,default),"engine_submit");Assert.Throws<InvalidDataException>(()=>capture.Complete(new(null,"fixture")));var payload=J(new{verdict="Pass",summary="ok",coveredCriteria=f.Manifest.Specs[0].Criteria.Select(c=>c.Id).ToArray(),findings=Array.Empty<object>(),handoff="implementado"});await Invoke(submit,("result",payload));Assert.Equal(Verdict.Pass,capture.Complete(new(2,"fixture")).Verdict);var withUsage=J(new{verdict="Pass",summary="ok",coveredCriteria=f.Manifest.Specs[0].Criteria.Select(c=>c.Id).ToArray(),findings=Array.Empty<object>(),handoff="ok",usage=new{aiCredits=999}});var ex=await Assert.ThrowsAnyAsync<Exception>(()=>Invoke(submit,("result",withUsage)));Assert.DoesNotContain("999",ex.ToString());Assert.Null(ex.InnerException);
+ }
+ [Fact]
+ public async Task ReservaDeEnvioRecusaFerramentasMasAceitaSubmit()
+ {
+  using var f=new Fixture();var broker=new ToolBroker(f.Manifest,f.Manifest.Specs[0],Role.Implementer,new Store(f.Root),"submit-reservado");var capture=new CopilotSubmission(f.Manifest.Specs[0],Role.Implementer);var functions=CopilotAgentTools.Create(Request(f,Role.Implementer,"submit-reservado"),broker,capture,default);capture.SubmitOnly=true;
+  var refused=await Assert.ThrowsAnyAsync<Exception>(()=>Invoke(Function(functions,"files_read"),("path",J("README.md"))));Assert.Contains("reservado ao envio",refused.Message);
+  var visible=Assert.IsType<ToolResultAIContent>(await Invoke(CopilotAgentTools.VisibleFailures(Function(functions,"files_read")),("path",J("README.md"))));Assert.Equal("failure",visible.Result.ResultType);Assert.Contains("reservado ao envio",visible.Result.TextResultForLlm);
+  var missing=Assert.Throws<InvalidDataException>(()=>capture.Complete(new(null,"fixture"),"Créditos medidos: 51 de 50."));Assert.Contains("Créditos medidos: 51 de 50.",missing.Message);
+  await Invoke(Function(functions,"engine_submit"),("result",J(new{verdict="Repair",summary="parcial",coveredCriteria=Array.Empty<string>(),findings=new[]{new{id="F1",criterionId=f.Manifest.Specs[0].Criteria[0].Id,description="falta concluir",evidence="orçamento reservado"}},handoff="pendências registradas"})));Assert.True(capture.HasResult);Assert.Equal(Verdict.Repair,capture.Complete(new(1,"fixture")).Verdict);
+ }
+ [Fact]
+ public void GuardaDeEnvioReservaUmaVezERecuperacaoElevaLimite()
+ {
+  var guard=new SubmitGuard(50m,0.2m);Assert.Equal(50d,guard.SessionLimit);
+  Assert.All(Enumerable.Range(0,7),_=>Assert.False(guard.Record(5e9)));Assert.True(guard.Record(5e9));Assert.Null(guard.RecoveryLimit(1));Assert.False(guard.Record(0.5e9));
+  Assert.False(guard.Record(7.5e9));Assert.Equal(48m,guard.Spent);
+  Assert.Equal(48d+15d,guard.RecoveryLimit(1));Assert.Equal(63d,guard.SessionLimit);Assert.Null(guard.RecoveryLimit(1));Assert.Equal(48d+30d,guard.RecoveryLimit(2));
+  var small=new SubmitGuard(12m,0.2m);Assert.Equal((double)SubmitGuard.MinimumSessionCredits,small.SessionLimit);Assert.Equal(12m,small.Limit);Assert.True(small.Record(10e9));
+  var unlimited=new SubmitGuard(null,0.2m);Assert.Null(unlimited.SessionLimit);Assert.False(unlimited.Record(100e9));Assert.Null(unlimited.RecoveryLimit(2));
+  Assert.False(new SubmitGuard(50m,0m).Record(49e9));
+  using var f=new Fixture();GraphSequence.Validate(f.Manifest with{Execution=new(SubmitReserve:0.25m)});var invalid=Assert.Throws<InvalidDataException>(()=>GraphSequence.Validate(f.Manifest with{Execution=new(SubmitReserve:1m)}));Assert.Contains("submitReserve",invalid.Message);
  }
  private static Task<object?> Invoke(AIFunctionDeclaration function,params(string Key,object? Value)[] values){var args=new AIFunctionArguments();foreach(var(key,value)in values)args[key]=value;return Assert.IsAssignableFrom<AIFunction>(function).InvokeAsync(args).AsTask();}
 }

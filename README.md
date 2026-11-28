@@ -261,6 +261,30 @@ com `autoCommit: false`. As demais alterações seguem `execution.externalEdits`
 Divergências de spec, grafo ou `verifyAddenda`, e políticas de divisão
 inválidas, continuam bloqueando em qualquer modo.
 
+#### Reserva para `engine_submit`
+
+Perto do limite `maxAiCredits` da sessão, o runtime do Copilot faz a última
+chamada **sem ferramentas**; o agente responde em texto e a execução falhava com
+`Agente não enviou engine_submit`. O runner agora reserva parte do orçamento:
+
+- `execution.submitReserve` (padrão `0.2`, intervalo `[0, 1)`) define a reserva
+  como `max(limite × submitReserve, 2 × maior chamada medida)`. O custo vem de
+  `assistant.usage` (nanoAIU / 1e9). `0` desliga o aviso antecipado.
+- Ao atingir a reserva, o motor emite `AgentSubmitReserved`, recusa as demais
+  ferramentas (inclusive web/MCP e `engine_script`) e pede, em modo
+  `immediate`, um `engine_submit` com verdict honesto e pendências em
+  `findings`/`handoff`.
+- Se a sessão terminar sem resultado, há até duas recuperações
+  (`AgentSubmitRecovery`) que só aceitam `engine_submit`; quando o limite já
+  está esgotado, o runner o eleva o mínimo necessário via
+  `session.options.update`. O gasto extra é medido e cobrado no ledger.
+- O runtime não aceita limites de sessão abaixo de 30 créditos; abaixo disso o
+  limite enviado ao SDK é 30 e a reserva continua aplicada ao limite real.
+- Falhas de ferramentas (`InvalidDataException` já redigidas) voltam ao modelo
+  como resultado `failure` com a mensagem, em vez do genérico
+  `Tool execution failed`, para que o agente corrija um `engine_submit`
+  inválido.
+
 - Decisões listadas em `approvalRequiredFor` (padrão: `ScaleUp`) pausam o
   loop até `loop-approve`.
 - `Stop` encerra o loop.

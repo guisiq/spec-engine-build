@@ -746,7 +746,8 @@ function render() {
       ${a.graph?.error ? `<div class="bad">${esc(a.graph.error)}</div>` : ""}
       ${a.graph?.summary ? `<div class="muted">${esc(a.graph.summary)}</div>` : ""}
       ${ss ? `<div class="muted">Sessão Copilot <code>${esc(ss.info.sessionId)}</code> · ${esc(ss.info.model)} · CLI ${esc(ss.info.copilotVersion)} · limite ${esc(ss.info.maxAiCredits)} créditos</div>`
-           : `<div class="warn">Sessão Copilot não encontrada — mostrando só as ferramentas da engine registradas no journal.</div>`}
+           : sessionHandle ? `<div class="warn">Sessão Copilot não encontrada — mostrando só as ferramentas da engine registradas no journal.</div>`
+           : `<div class="warn">Leitura de sessões Copilot desligada (servidor com <code>--sessions none</code> ou pasta de sessões não selecionada) — mostrando só as ferramentas da engine registradas no journal.</div>`}
       <div class="muted">${commandCalls.length} chamada(s) de script/terminal registrada(s)</div>
       <div class="muted" style="margin-top:6px">Ferramentas</div>
       <div class="bar">${a.calls.map(c => `<span class="${esc(c.effect)} ${c.status === "falhou" ? "fail" : ""}" title="${esc(c.name)} ${esc(c.target ?? "")} · ${dur(c.ms)}" style="${pos(c.start, c.end)}"></span>`).join("")}</div>

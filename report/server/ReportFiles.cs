@@ -29,11 +29,13 @@ public sealed partial class ReportFiles(string workspace, string? sessions) : IR
     var runs = Path.Combine(research, "runs"); foreach (var name in new[] { "gate-events.jsonl", "registry.jsonl" }) await Add(workspace, Path.GetRelativePath(workspace, Path.Combine(runs, name)), project, cancellationToken);
     foreach (var experiment in Directories(runs)) foreach (var run in Directories(experiment)) foreach (var name in new[] { "stdout.log", "progress.json", "result.json" }) await Add(workspace, Path.GetRelativePath(workspace, Path.Combine(run, name)), project, cancellationToken);
    }
+   foreach (var runtime in Directories(Path.Combine(workspace, ".spec-engine", "runtime"))) if (Path.GetFileName(runtime) != "probe-mcp") executions.Add(Path.GetFileName(runtime));
    if (sessions is not null) foreach (var session in Directories(sessions))
    {
     var yaml = await Read(sessions, Path.Combine(Path.GetFileName(session), "workspace.yaml"), cancellationToken); if (yaml is null) continue;
     var cwd = CwdPattern().Match(yaml.Text); if (!cwd.Success || !executions.Contains(cwd.Groups[1].Value.Trim())) continue;
-    sessionFiles.Add(yaml); await Add(sessions, Path.Combine(Path.GetFileName(session), "events.jsonl"), sessionFiles, cancellationToken);
+    var events = await Read(sessions, Path.Combine(Path.GetFileName(session), "events.jsonl"), cancellationToken); if (events is null) continue;
+    sessionFiles.Add(yaml); sessionFiles.Add(events);
    }
    return new(DateTimeOffset.UtcNow, project, sessionFiles);
   }

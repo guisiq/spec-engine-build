@@ -16,6 +16,8 @@ public static class GraphSequence
             throw new InvalidDataException("execution.externalEdits inválido.");
         if (manifest.Execution is { ExternalEdits: ExternalEditPolicy.Warn, Mode: not ExecutionMode.Graph })
             throw new InvalidDataException("execution.externalEdits=Warn exige o modo Graph.");
+        if (manifest.Execution is { SubmitReserve: < 0m or >= 1m })
+            throw new InvalidDataException("execution.submitReserve deve estar em [0, 1).");
         if (manifest.Execution is not { Mode: ExecutionMode.Graph } execution) return;
         if (string.IsNullOrWhiteSpace(execution.DefaultGraph))
             throw new InvalidDataException("execution.defaultGraph é obrigatório no modo Graph.");

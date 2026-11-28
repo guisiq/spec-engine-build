@@ -21,6 +21,12 @@ async function startServer(control = false) {
   await write("project/manifest.json", "{}");
   await write("sessions/session/workspace.yaml", `cwd: ${workspace}\\.spec-engine\\runtime\\exec\n`);
   await write("sessions/session/events.jsonl", '{"type":"session.start","data":{"selectedModel":"test"}}\n');
+  await fs.mkdir(path.join(workspace, ".spec-engine", "runtime", "graphrun"), { recursive:true });
+  await write("sessions/graph/workspace.yaml", `cwd: ${workspace}\\.spec-engine\\runtime\\graphrun\n`);
+  await write("sessions/graph/events.jsonl", '{"type":"session.start","data":{"selectedModel":"graph"}}\n');
+  await fs.mkdir(path.join(workspace, ".spec-engine", "runtime", "probe-mcp"), { recursive:true });
+  await write("sessions/probe/workspace.yaml", `cwd: ${workspace}\\.spec-engine\\runtime\\probe-mcp\n`);
+  await write("sessions/probe/events.jsonl", '{"type":"session.start","data":{"selectedModel":"probe"}}\n');
   await write("sessions/unrelated/workspace.yaml", "cwd: C:\\other\\.spec-engine\\runtime\\unknown\n");
   await write("sessions/unrelated/events.jsonl", '{"private":"unrelated session"}\n');
   const dll = path.join(__dirname, "server", "bin", "Debug", "net10.0", "ReportServer.dll");
@@ -46,7 +52,7 @@ test("local .NET server serves incremental SSE, rejects control and stays read-o
     const wrongHost = await new Promise((resolve, reject) => require("node:http").get(server.url + "/api/snapshot", { headers:{ ...headers, Host:"evil.example" } }, response => { response.resume(); resolve(response.statusCode); }).on("error", reject));
     assert.equal(wrongHost, 403); assert.equal((await fetch(server.url + "/api/snapshot", { headers:{ ...headers, "Sec-Fetch-Site":"cross-site" } })).status, 403);
     for (const endpoint of ["run", "stop", "approve-loop", "split", "reconcile-writes", "authority-amendment", "harness-rollback"]) assert.equal((await fetch(server.url + "/api/control/" + endpoint, { method:"POST", headers:{ ...headers, "Content-Type":"application/json", "X-Control-Confirm":"true" }, body:"{}" })).status, 403);
-    const response = await fetch(server.url + "/api/snapshot", { headers }); const snapshot = await response.json(); assert.equal(response.headers.get("cache-control"), "no-store"); assert.equal(snapshot.sessions.length, 2); assert.ok(!JSON.stringify(snapshot).includes("unrelated session")); assert.ok(snapshot.workspace.some(file => file.path === ".spec-engine/traces/objective/run.jsonl"));
+    const response = await fetch(server.url + "/api/snapshot", { headers }); const snapshot = await response.json(); assert.equal(response.headers.get("cache-control"), "no-store"); assert.equal(snapshot.sessions.length, 4); assert.ok(snapshot.sessions.some(file => file.path === "graph/events.jsonl")); assert.ok(!snapshot.sessions.some(file => file.path.startsWith("probe/"))); assert.ok(!JSON.stringify(snapshot).includes("unrelated session")); assert.ok(snapshot.workspace.some(file => file.path === ".spec-engine/traces/objective/run.jsonl"));
     const source = new ServerReportSource(config, (relative, options) => fetch(server.url + relative, options)); const report = await source.read(); assert.equal(report.journal[0].kind, "ToolIntent"); assert.equal(report.specs.find(spec => spec.id === "PENDING").state, null);
     const stream = await fetch(server.url + "/api/events", { headers }); assert.equal(stream.headers.get("content-type").split(";")[0], "text/event-stream"); const reader = stream.body.getReader(); const first = new TextDecoder().decode((await reader.read()).value); assert.match(first, /event: snapshot/); assert.match(first, /ToolIntent/); await reader.cancel();
     await server.write("project/.spec-engine/journal.jsonl", '{"kind":"AgentCompleted","data":{"verdict":"Pass"}}\n'); assert.equal((await source.read()).journal[0].data.verdict, "Pass"); assert.equal(await fs.readFile(path.join(server.workspace, "private.txt"), "utf8"), "not telemetry");
