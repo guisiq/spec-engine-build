@@ -7,7 +7,7 @@ public sealed class InvariantVerifierMiddleware(LoopMiddlewareDefinition definit
  public Task OnAfterNodeAsync(LoopContext c, CancellationToken ct)
  {
   if (c.Node.Type != GraphNodeType.Agent || c.AgentResult is not { } result) return Task.CompletedTask;
-  try { Validate(c.Workspace, c.Spec, result, c.Manifest.HandoffHeadings, c.Role?.OutputSchemaId, c.Manifest, c.Graph); }
+  try { Validate(c.Workspace, c.Spec, result, c.Manifest.HandoffHeadings, c.Role?.OutputSchemaId, c.Manifest, c.Graph, c.Manifest.Execution?.Mode == ExecutionMode.Graph && (c.Role?.Id is "Architect" or "Analyst")); }
   catch (InvalidDataException ex)
   {
    var finding = new Finding("middleware-invariant-" + Identity.Text(ex.Message)[..12], c.Spec.Criteria[0].Id, ex.Message, c.Node.Id);
@@ -16,7 +16,7 @@ public sealed class InvariantVerifierMiddleware(LoopMiddlewareDefinition definit
   }
   return Task.CompletedTask;
  }
- public void Validate(string workspace, SpecDefinition spec, AgentResult result, string[]? headings = null, string? outputSchemaId = "agent-result-v3", Manifest? manifest = null, GraphDefinition? graph = null)
+ public void Validate(string workspace, SpecDefinition spec, AgentResult result, string[]? headings = null, string? outputSchemaId = "agent-result-v3", Manifest? manifest = null, GraphDefinition? graph = null, bool allowPartialPass = false)
  {
   var valid = spec.Criteria.Select(c => c.Id).ToHashSet(StringComparer.Ordinal);
   if (result.CoveredCriteria.Any(id => !valid.Contains(id)) || result.CoveredCriteria.Distinct(StringComparer.Ordinal).Count() != result.CoveredCriteria.Length)
@@ -30,7 +30,7 @@ public sealed class InvariantVerifierMiddleware(LoopMiddlewareDefinition definit
   }
   else
   {
-   if (result.Verdict == Verdict.Pass && spec.Criteria.Any(c => !result.CoveredCriteria.Contains(c.Id))) throw new InvalidDataException("Pass exige cobertura de todos os criterios.");
+   if (result.Verdict == Verdict.Pass && !allowPartialPass && spec.Criteria.Any(c => !result.CoveredCriteria.Contains(c.Id))) throw new InvalidDataException("Pass exige cobertura de todos os criterios.");
    Engine.ValidateHandoff(result.Handoff, headings);
   }
   foreach (var source in (result.Memories ?? []).SelectMany(m => m.Sources)) ValidateSource(workspace, source);

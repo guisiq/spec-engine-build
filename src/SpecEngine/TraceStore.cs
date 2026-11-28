@@ -75,7 +75,7 @@ public sealed class TraceStore
         var metadataPath = MetadataPath(objective, runId);
         if (runs.TryRemove(runId, out var run) || (File.Exists(metadataPath) && (run = Json.Decode<TraceRun>(File.ReadAllText(metadataPath))) is not null))
         {
-            var state = failure is not null ? "Falhou" : stopReason == "PausedByDeadline" ? "PausedByDeadline" : "Concluido";
+            var state = failure is not null ? "Falhou" : result?.Split is not null || stopReason == "PausedByDeadline" ? stopReason : "Concluido";
             WriteAtomicLight(metadataPath, Redaction.Encode(run with { FinishedAt = completedAt, State = state }));
         }
     }

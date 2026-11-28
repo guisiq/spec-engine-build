@@ -103,7 +103,7 @@ Execuções dos gates aparecem separadamente na tabela de verificações.
 | §15 Code Mode | Broker com catálogo descobrível (`tools.search`, `tools.describe`), efeitos Read/Compute/Write, orçamento e redação de segredos | `ToolBroker.cs` |
 | §16 | Decisões tipadas (`decision.decide`, `decision.batch`: estado + perguntas nomeadas Binary/Choice/Ordinal), abstenção por pergunta, cache por identidade do modelo, métricas (macro-F1, Brier, p95, risco-cobertura), validação de split | `Decisions.cs`, `ToolBroker.cs` |
 | §16 + §9 | Servidor local de decisão iniciado e supervisionado pelo motor (`localDecision` no manifesto), Job Object com orçamento < 2.000.000.000 bytes, encerrado ao estourar | `Inference.cs` (`SupervisedDecisionServer`) |
-| Governança | Modelo e créditos por papel, promoção do reparador, orçamento global de créditos, analista com proposta de subspecs (aplicada só com `approve-split`), adendos de verificação do revisor/analista, pré-requisitos externos somente leitura | `Governance.cs` |
+| Governança | Modelo e créditos por papel, promoção do reparador, orçamento de créditos, divisão de specs pelo Analyst (manual em Standard; automática por configuração em Graph), adendos de verificação do revisor/analista, pré-requisitos externos somente leitura | `Governance.cs` |
 | §7 | Avaliação offline de propostas de melhoria: chaves protegidas, só split de teste, regressões por caso | `Improvement.cs` |
 | §9 | Supervisor de inferência com orçamento de memória comprometida (Job Object no Windows) | `Inference.cs` |
 | §8 | Telemetria `ActivitySource`/`Meter` "SpecEngine" | `Telemetry.cs` |
@@ -180,13 +180,14 @@ teve e usa o último degrau com `afterCalls <= chamadas`.
 ### Perfis por spec (`specProfiles`)
 
 `specProfiles` mapeia um nome para `{ "specs": [...], "roles"?: [...],
-"contextChars"?: N, "maxToolCalls"?: N, "creditBudget"?: N }`. Nas specs listadas, cada entrada de
+"contextChars"?: N, "maxToolCalls"?: N, "creditBudget"?: N, "graph"?: "id" }`. Nas specs listadas, cada entrada de
 `roles` substitui a do mesmo papel no manifesto (fallbacks e escalada seguem
 as regras acima) e os orçamentos informados substituem os globais. Uso típico:
 um modelo de janela grande (por exemplo `hydrafusion`) para specs de análise
 que precisam ler muitos resultados de uma vez. Uma spec pertence a no máximo
-um perfil. Os perfis não entram no hash do contrato, então mudar de modelo não
-invalida conclusões. No loop, `loop.proposalFile` aceita `specs[].profile` e
+um perfil. No modo Standard, os perfis não entram no hash do contrato; no modo
+Graph, a conclusão registra o grafo e as configurações efetivas do perfil.
+No loop, `loop.proposalFile` aceita `specs[].profile` e
 `analysisProfile`, que precisam existir em `specProfiles`; as specs criadas
 entram no perfil indicado.
 
@@ -208,6 +209,36 @@ gravado pela última spec de análise, valida a iteração esperada, a decisão,
 evidências e de 1 a 4 specs, e anexa ao manifesto as specs
 `<idPrefix><NN><a..d>-<slug>` mais `<idPrefix><NN>z-analise`, gerada a partir
 de `loop.analysisTemplate`. Depois repete.
+
+O manifesto pode escolher a estrutura sem alterar a continuidade:
+
+```json
+"execution": { "mode": "Graph", "defaultGraph": "grafo-padrao", "autoApproveSplits": true }
+```
+
+Nesse modo, `run`, `run-all` e `loop` executam o grafo declarado em
+`specProfiles.<perfil>.graph`, ou o grafo padrão quando não há perfil com grafo.
+Sem `execution`, o comportamento anterior (`Standard`) permanece. Em ambos os
+modos, `run-all` executa uma sequência e `loop` controla sua repetição.
+O modo Graph exige terminal `done`, `invariant-verifier`, cobertura dos
+critérios e gates obrigatórios após a última escrita. Conclusões são persistidas
+separadamente e não reutilizam estado de `Standard`; alterações no contrato
+ou nas saídas registradas invalidam a retomada. Alterações posteriores nas mesmas
+saídas são aceitas quando registradas por outra spec concluída. Após uma
+interrupção, escritas não confirmadas ou mudanças sem conclusão exigem revisão
+antes de retomar. Perfis com `authorityWrites` não são suportados no modo Graph.
+Com `execution.autoApproveSplits: true`, uma proposta válida do `Analyst` divide
+a spec atual em **2 a 5 filhas**, sem `approve-split`. O controlador grava a
+proposta e as saídas intermediárias, insere as filhas no manifesto e recarrega
+o plano. Elas herdam perfil/grafo, escopo, raízes de escrita e gates; cada uma
+precisa de sua própria prova. A pai roda **depois** das filhas, ainda com todos
+os critérios originais. Ao repetir o comando, inclusive `run` ou `--from` na
+pai, filhas já concluídas são verificadas e não são executadas de novo.
+
+A opção é desligada por padrão. Não se aceita uma segunda divisão da mesma
+pai, divisão de uma filha, nem propostas de ramos paralelos ou de `run-objective`.
+Esse comando executa um objetivo independentemente e não registra conclusões
+para a sequência. Em `Standard`, a divisão continua pendente até `approve-split`.
 
 - Decisões listadas em `approvalRequiredFor` (padrão: `ScaleUp`) pausam o
   loop até `loop-approve`.
@@ -250,7 +281,7 @@ nem dão acesso irrestrito ao estado. Histórico antigo sem duração/alvo não
 `Analyst` pode retornar `Blocked` por impedimento demonstrado: a engine
 interrompe diretamente, sem fingir que todo problema operacional é lacuna
 normativa. Sem split, o resumo/próxima ação seguem para as próximas invocações.
-Findings também entram no ledger. Splits continuam exigindo aprovação humana.
+Findings também entram no ledger. No modo Standard, splits exigem aprovação humana.
 
 ### Commit após conclusão técnica
 

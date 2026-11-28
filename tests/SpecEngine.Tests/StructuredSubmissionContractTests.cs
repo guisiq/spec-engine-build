@@ -15,6 +15,12 @@ public sealed class StructuredSubmissionContractTests
  {
   using var f=new Fixture();var spec=f.Manifest.Specs[0];Assert.Throws<InvalidDataException>(()=>AgentSubmission.Parse(E("{\"verdict\":\"Pass\",\"summary\":\"ok\",\"coveredCriteria\":[\"X\"],\"findings\":[],\"handoff\":\"ok\"}"),spec,Role.Implementer));Assert.Throws<InvalidDataException>(()=>AgentSubmission.Parse(E("{\"verdict\":\"Repair\",\"summary\":\"ok\",\"coveredCriteria\":[],\"findings\":[{\"id\":\"f\",\"criterionId\":\"X\",\"description\":\"x\",\"evidence\":\"y\"}],\"handoff\":\"ok\"}"),spec,Role.Implementer));Assert.Throws<InvalidDataException>(()=>AgentSubmission.Parse(E("{\"verdict\":\"Pass\",\"summary\":\"ok\",\"coveredCriteria\":[\"C1\"],\"handoff\":\"ok\"}"),spec,Role.Implementer));
  }
+ [Fact] public void GraphPlanningPassMayHavePartialCoverageWithoutChangingDefault()
+ {
+  using var f=new Fixture();var spec=f.Manifest.Specs[0];var payload=E("{\"verdict\":\"Pass\",\"summary\":\"planejado\",\"coveredCriteria\":[],\"findings\":[],\"handoff\":\"ok\"}");
+  Assert.Throws<InvalidDataException>(()=>AgentSubmission.Parse(payload,spec,Role.Architect));
+  Assert.Equal(Verdict.Pass,AgentSubmission.Parse(payload,spec,Role.Architect,allowPartialPass:true).Verdict);
+ }
  [Fact] public async Task StructuredObjectsAndArraysReachDecisionBrokerIntact()
  {
   using var f=new Fixture();var broker=new ToolBroker(f.Manifest,f.Manifest.Specs[0],Role.Implementer,new Store(f.Root),"array",new RuleDecisionEngine());var args=JsonSerializer.SerializeToElement(new{state="estado\n{\"x\":1}",questions=new[]{new{name="q1",kind="Binary",question="É seguro?",options=new[]{"sim","não"}}},contextRefs=new[]{"src/a"},policyVersion="v1"});var result=Json.Decode<JsonElement>(await broker.CallStructuredAsync("decision.batch",args,default));Assert.Single(result.EnumerateArray());

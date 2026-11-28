@@ -87,6 +87,10 @@ public sealed record EdgeGuard(Verdict? Verdict = null, bool? GateOk = null, int
 public sealed record GraphTransition(string From, string To, int Priority);
 public sealed record BranchExecutionResult(string BranchId, GraphExecutionResult Result, GitWorktreeLease? Worktree = null);
 public sealed record GraphNodeResult(string NodeId, GraphNodeType Type, Verdict? Verdict = null, bool? GateOk = null, int? ExitCode = null, CommandResult[]? Commands = null, LoopOutcome Outcome = LoopOutcome.Active, GraphExecutionResult? SubgraphResult = null, BranchExecutionResult[]? BranchResults = null, string? SelectedBranch = null);
-public sealed record GraphExecutionResult(string GraphId, string TerminalNode, string[] VisitedNodes, GraphTransition[] Transitions, GraphNodeResult[] NodeResults, decimal RemainingCredits = decimal.MaxValue, Dictionary<string, string>? State = null);
+public sealed record GraphExecutionResult(string GraphId, string TerminalNode, string[] VisitedNodes, GraphTransition[] Transitions, GraphNodeResult[] NodeResults, decimal RemainingCredits = decimal.MaxValue, Dictionary<string, string>? State = null)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public SplitProposal? Split { get; init; }
+}
 public sealed record HarnessOptimizationEvidence(string Kind, string Reference, string Hash);
 public sealed record HarnessOptimizationProposalOutput(string WorkloadProfile, string? TaskFamily, int ExpectedFutureRuns, decimal ExpectedBenefitCredits, decimal EstimatedCostCredits, double RiskMargin, string CandidateConfigurationHash, string Justification, HarnessOptimizationEvidence[] Evidence, string[] MutableSurfaces, string[] HumanApprovalRequiredFor);

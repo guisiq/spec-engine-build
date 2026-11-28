@@ -1,15 +1,288 @@
 {
-  "roleSets": [{"id":"harness-optimization-roles-v1","roles":[{"id":"HarnessOptimizer","capabilities":["Read","Propose","Meta"],"allowedTools":["traces.list","traces.read","traces.search","harness.list","harness.read","harness.frontier","harness.compare"],"outputSchemaId":"harness-optimization-proposal-v1","model":"mai-code-2","maxAiCredits":40,"promptTemplateRef":"templates/orchestrator/roles/harness-optimizer-prompt.md"}]}],
-  "graphs": [{
-    "id":"harness-candidate-probe-v1","roleSet":"harness-optimization-roles-v1","entryNode":"probe","terminalNodes":["report","reject-probe"],
-    "nodes":[{"id":"probe","type":"Gate","verifyIds":["harness-probe"]},{"id":"report","type":"Agent","role":"HarnessOptimizer","maxCalls":1},{"id":"reject-probe","type":"Decision"}],
-    "edges":[{"from":"probe","to":"report","priority":10,"guard":{"gateOk":true}},{"from":"probe","to":"reject-probe","priority":0}],
-    "maxVisits":1,"creditBudget":20,"maxDepth":1,"writableRoots":["candidate-workspace"],
-    "middleware":[{"name":"credit-floor","enabled":false},{"name":"minimal-prompt","enabled":true},{"name":"tool-compaction","enabled":true},{"name":"invariant-verifier","enabled":true},{"name":"cooperative-deadline","enabled":true},{"name":"clean-worktree","enabled":true}]
-  },{
-    "id":"harness-optimization-v1","roleSet":"harness-optimization-roles-v1","entryNode":"eligibility","terminalNodes":["skip","accept","reject","human-review"],
-    "nodes":[{"id":"eligibility","type":"Gate","verifyIds":["harness-eligibility"]},{"id":"eligibility-decision","type":"Decision"},{"id":"skip","type":"Decision"},{"id":"propose","type":"Agent","role":"HarnessOptimizer","maxCalls":1},{"id":"proposal-policy","type":"Gate","verifyIds":["harness-proposal-policy"]},{"id":"probe","type":"FanOut","branches":["harness-candidate-probe-v1"]},{"id":"probe-join","type":"FanIn","joinMode":"FirstPass"},{"id":"archive","type":"Gate","verifyIds":["harness-archive-selection"]},{"id":"accept","type":"Decision"},{"id":"reject","type":"Decision"},{"id":"human-review","type":"Decision"}],
-    "edges":[{"from":"eligibility","to":"eligibility-decision"},{"from":"eligibility-decision","to":"propose","priority":10,"guard":{"gateOk":true}},{"from":"eligibility-decision","to":"skip","priority":0},{"from":"propose","to":"proposal-policy","priority":10,"guard":{"verdict":"Pass"}},{"from":"propose","to":"human-review","priority":5,"guard":{"verdict":"Blocked"}},{"from":"propose","to":"reject","priority":0},{"from":"proposal-policy","to":"probe","priority":10,"guard":{"gateOk":true}},{"from":"proposal-policy","to":"human-review","priority":5,"guard":{"exitCode":2}},{"from":"proposal-policy","to":"reject","priority":0},{"from":"probe","to":"probe-join"},{"from":"probe-join","to":"archive","priority":10,"guard":{"verdict":"Pass"}},{"from":"probe-join","to":"reject","priority":0},{"from":"archive","to":"accept","priority":10,"guard":{"gateOk":true}},{"from":"archive","to":"reject","priority":0}],
-    "maxVisits":1,"creditBudget":120,"maxDepth":2,"parallelism":{"maxConcurrency":1,"isolationMode":"GitWorktree","failFast":false},"workloadProfile":"repository-maintenance","taskFamily":"repair","parameters":{"minComparableRuns":3,"minExpectedFutureRuns":5,"minimumSimilarity":0.75,"uncertaintyMargin":0.25,"maximumAnalysisCredits":40,"maximumProbeCredits":20}
-  }]
+  "roleSets": [
+    {
+      "id": "harness-optimization-roles-v1",
+      "roles": [
+        {
+          "id": "HarnessOptimizer",
+          "capabilities": [
+            "Read",
+            "Propose",
+            "Meta"
+          ],
+          "allowedTools": [
+            "traces.list",
+            "traces.read",
+            "traces.search",
+            "harness.list",
+            "harness.read",
+            "harness.frontier",
+            "harness.compare"
+          ],
+          "outputSchemaId": "harness-optimization-proposal-v1",
+          "model": "mai-code-2",
+          "maxAiCredits": 40,
+          "promptTemplateRef": "templates/orchestrator/roles/harness-optimizer-prompt.md"
+        }
+      ]
+    }
+  ],
+  "graphs": [
+    {
+      "id": "harness-candidate-probe-v1",
+      "roleSet": "harness-optimization-roles-v1",
+      "entryNode": "probe",
+      "terminalNodes": [
+        "report",
+        "reject-probe"
+      ],
+      "nodes": [
+        {
+          "id": "probe",
+          "type": "Gate",
+          "verifyIds": [
+            "harness-probe"
+          ]
+        },
+        {
+          "id": "report",
+          "type": "Agent",
+          "role": "HarnessOptimizer",
+          "maxCalls": 1
+        },
+        {
+          "id": "reject-probe",
+          "type": "Decision"
+        }
+      ],
+      "edges": [
+        {
+          "from": "probe",
+          "to": "report",
+          "priority": 10,
+          "guard": {
+            "gateOk": true
+          }
+        },
+        {
+          "from": "probe",
+          "to": "reject-probe",
+          "priority": 0
+        }
+      ],
+      "maxVisits": 1,
+      "creditBudget": 20,
+      "maxDepth": 1,
+      "writableRoots": [
+        "candidate-workspace"
+      ],
+      "middleware": [
+        {
+          "name": "credit-floor",
+          "enabled": false
+        },
+        {
+          "name": "minimal-prompt",
+          "enabled": true
+        },
+        {
+          "name": "tool-compaction",
+          "enabled": true
+        },
+        {
+          "name": "invariant-verifier",
+          "enabled": true
+        },
+        {
+          "name": "cooperative-deadline",
+          "enabled": true
+        },
+        {
+          "name": "clean-worktree",
+          "enabled": true
+        }
+      ]
+    },
+    {
+      "id": "harness-optimization-v1",
+      "roleSet": "harness-optimization-roles-v1",
+      "entryNode": "eligibility",
+      "terminalNodes": [
+        "skip",
+        "accept",
+        "reject",
+        "human-review"
+      ],
+      "nodes": [
+        {
+          "id": "eligibility",
+          "type": "Gate",
+          "verifyIds": [
+            "harness-eligibility"
+          ]
+        },
+        {
+          "id": "eligibility-decision",
+          "type": "Decision"
+        },
+        {
+          "id": "skip",
+          "type": "Decision"
+        },
+        {
+          "id": "propose",
+          "type": "Agent",
+          "role": "HarnessOptimizer",
+          "maxCalls": 1
+        },
+        {
+          "id": "proposal-policy",
+          "type": "Gate",
+          "verifyIds": [
+            "harness-proposal-policy"
+          ]
+        },
+        {
+          "id": "probe",
+          "type": "FanOut",
+          "branches": [
+            "harness-candidate-probe-v1"
+          ]
+        },
+        {
+          "id": "probe-join",
+          "type": "FanIn",
+          "joinMode": "FirstPass"
+        },
+        {
+          "id": "archive",
+          "type": "Gate",
+          "verifyIds": [
+            "harness-archive-selection"
+          ]
+        },
+        {
+          "id": "accept",
+          "type": "Decision"
+        },
+        {
+          "id": "reject",
+          "type": "Decision"
+        },
+        {
+          "id": "human-review",
+          "type": "Decision"
+        }
+      ],
+      "edges": [
+        {
+          "from": "eligibility",
+          "to": "eligibility-decision"
+        },
+        {
+          "from": "eligibility-decision",
+          "to": "propose",
+          "priority": 10,
+          "guard": {
+            "gateOk": true
+          }
+        },
+        {
+          "from": "eligibility-decision",
+          "to": "skip",
+          "priority": 0
+        },
+        {
+          "from": "propose",
+          "to": "proposal-policy",
+          "priority": 10,
+          "guard": {
+            "verdict": "Pass"
+          }
+        },
+        {
+          "from": "propose",
+          "to": "human-review",
+          "priority": 5,
+          "guard": {
+            "verdict": "Blocked"
+          }
+        },
+        {
+          "from": "propose",
+          "to": "reject",
+          "priority": 0
+        },
+        {
+          "from": "proposal-policy",
+          "to": "probe",
+          "priority": 10,
+          "guard": {
+            "gateOk": true
+          }
+        },
+        {
+          "from": "proposal-policy",
+          "to": "human-review",
+          "priority": 5,
+          "guard": {
+            "exitCode": 2
+          }
+        },
+        {
+          "from": "proposal-policy",
+          "to": "reject",
+          "priority": 0
+        },
+        {
+          "from": "probe",
+          "to": "probe-join"
+        },
+        {
+          "from": "probe-join",
+          "to": "archive",
+          "priority": 10,
+          "guard": {
+            "verdict": "Pass"
+          }
+        },
+        {
+          "from": "probe-join",
+          "to": "reject",
+          "priority": 0
+        },
+        {
+          "from": "archive",
+          "to": "accept",
+          "priority": 10,
+          "guard": {
+            "gateOk": true
+          }
+        },
+        {
+          "from": "archive",
+          "to": "reject",
+          "priority": 0
+        }
+      ],
+      "maxVisits": 1,
+      "creditBudget": 120,
+      "maxDepth": 2,
+      "parallelism": {
+        "maxConcurrency": 1,
+        "isolationMode": "GitWorktree",
+        "failFast": false
+      },
+      "workloadProfile": "repository-maintenance",
+      "taskFamily": "repair",
+      "parameters": {
+        "minComparableRuns": 3,
+        "minExpectedFutureRuns": 5,
+        "minimumSimilarity": 0.75,
+        "uncertaintyMargin": 0.25,
+        "maximumAnalysisCredits": 40,
+        "maximumProbeCredits": 20
+      }
+    }
+  ]
 }

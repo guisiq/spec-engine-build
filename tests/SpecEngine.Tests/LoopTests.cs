@@ -74,6 +74,42 @@ public class LoopTests
         Assert.Equal(300000, SpecProfilePolicy.For(updated, "L-I01z-analise").ContextChars);
     }
 
+    [Fact] public async Task LoopProfilesSelectGraphsAndResumeCompletedIterations()
+    {
+        var (path, f) = Setup(); using var _ = f;
+        var original = Engine.Load(path);
+        var roles = new RoleSetDefinition("roles", [
+            new("Implementer", [RoleCapability.Read, RoleCapability.Write], ["files.read"], "agent-result-v3", "test"),
+            new("Reviewer", [RoleCapability.Read], ["files.read"], "agent-result-v3", "test")]);
+        var graph = DefaultGraph.Definition("check") with { RoleSet = roles.Id, CreditBudget = 100 };
+        var analysisGraph = graph with { Id = "analysis-flow" };
+        var manifest = original with
+        {
+            Workspace = ".", RoleSets = [roles], Graphs = [graph, analysisGraph],
+            Execution = new(ExecutionMode.Graph, graph.Id),
+            Middleware = [new("invariant-verifier")],
+            SpecProfiles = new() { ["analysis"] = new([], Graph: analysisGraph.Id) },
+        };
+        File.WriteAllText(path, Json.Encode(manifest));
+        manifest = Engine.Load(path);
+        var calls = new List<string>();
+        var runner = new FakeRunner((r, _) =>
+        {
+            calls.Add(r.Spec.Id);
+            return Task.FromResult(new AgentResult(Verdict.Pass, "ok", r.Spec.Criteria.Select(c => c.Id).ToArray(), [], Handoff, Usage: new(1, "test")));
+        });
+        var executor = new GraphExecutor(runner, new FakeVerifier());
+        await GraphSequence.RunAsync(manifest, manifest.Specs[0], executor, default);
+        Propose(f, Proposal(1) with { AnalysisProfile = "analysis" });
+        Assert.Equal(LoopPlanner.Outcome.Applied, LoopPlanner.Advance(path).Outcome);
+        manifest = Engine.Load(path);
+        foreach (var spec in SpecSequence.Plan(manifest, "V1"))
+            await GraphSequence.RunAsync(manifest, spec, executor, default);
+        Assert.Equal("analysis-flow", GraphSequence.GraphFor(manifest, "L-I01z-analise"));
+        Assert.Equal(2, calls.Count(id => id == "001"));
+        Assert.All(manifest.Specs, spec => Assert.True(GraphSequence.IsDone(manifest, spec)));
+    }
+
     [Fact] public void WrongIterationAndMalformedProposalsAreRejected()
     {
         var (path, f) = Setup(); using var _ = f;

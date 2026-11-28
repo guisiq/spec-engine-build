@@ -93,6 +93,11 @@ try
         case "status":
         {
             var store = new Store(manifest.Workspace);
+            if (manifest.Execution?.Mode == ExecutionMode.Graph)
+            {
+                Console.WriteLine(Json.Encode(manifest.Specs.Select(s => new { specId = s.Id, graph = GraphSequence.GraphFor(manifest, s.Id), completed = GraphSequence.IsDone(manifest, s) })));
+                return 0;
+            }
             Console.WriteLine(Json.Encode(manifest.Specs.Select(s => store.Read<RunState>(s.Id, "state.json") ?? new(s.Id, Phase.Pending, 0, null, null, [], "", DateTimeOffset.MinValue)))); return 0;
         }
         case "journal" when args.Length == 3:
@@ -110,6 +115,13 @@ try
         }
         case "run" when args.Length >= 4:
         {
+            if (manifest.Execution?.Mode == ExecutionMode.Graph)
+            {
+                var spec = manifest.Specs.Single(s => s.Id == args[2]);
+                if (spec.Scope != args[3]) throw new InvalidOperationException("Scope explícito incompatível com a spec.");
+                await RunGraphPlan(spec.Scope, spec.Id, spec.Id);
+                return 0;
+            }
             await using var decisions = await DecisionBackend.CreateAsync(manifest, Option(args, "--decisions"), args.Contains("--no-local-decision"), shutdown.Token);
             var engine = new Engine(new CopilotRunner(manifest, !args.Contains("--no-web")), new ProcessVerifier(), decisions?.Engine) { Log = args.Contains("--quiet") ? null : line => Console.Error.WriteLine(line) };
             var result = await engine.RunAsync(manifest, args[2], args[3], shutdown.Token);
@@ -142,11 +154,22 @@ try
     }
     Help(); return 2;
 
+    Task RunGraphPlan(string scope, string? from, string? to) =>
+        GraphSequence.RunPlanAsync(args[1], scope, from, to,
+            m => new GraphExecutor(new CopilotRunner(m, !args.Contains("--no-web")), new ProcessVerifier()), shutdown.Token,
+            m => Overrides(m, args), (spec, result) => Console.WriteLine(Json.Encode(new { spec = spec.Id, skipped = result is null, result })),
+            Console.Error.WriteLine);
+
     async Task<int> RunSequence(Manifest manifest, string scope, string? from, string? to)
     {
         var plan = SpecSequence.Plan(manifest, scope, from, to);
         var store = new Store(manifest.Workspace);
         Console.Error.WriteLine("Sequência: " + string.Join(" -> ", plan.Select(s => s.Id)));
+        if (manifest.Execution?.Mode == ExecutionMode.Graph)
+        {
+            await RunGraphPlan(scope, from, to);
+            return 0;
+        }
         foreach (var s in plan)
         {
             var st = store.Read<RunState>(s.Id, "state.json");

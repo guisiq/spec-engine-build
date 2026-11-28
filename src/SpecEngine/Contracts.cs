@@ -19,8 +19,11 @@ public sealed partial record Manifest(string Workspace, string[] AuthorityFiles,
 public sealed partial record Manifest
 {
     public JsonElement? MetaPolicy { get; init; }
+    public ExecutionSettings? Execution { get; init; }
 }
-public sealed record SpecProfile(string[] Specs, RoleSettings[]? Roles = null, int? ContextChars = null, int? MaxToolCalls = null, string[]? AuthorityWrites = null, decimal? CreditBudget = null);
+public enum ExecutionMode { Standard, Graph }
+public sealed record ExecutionSettings(ExecutionMode Mode = ExecutionMode.Standard, string? DefaultGraph = null, bool AutoApproveSplits = false);
+public sealed record SpecProfile(string[] Specs, RoleSettings[]? Roles = null, int? ContextChars = null, int? MaxToolCalls = null, string[]? AuthorityWrites = null, decimal? CreditBudget = null, string? Graph = null);
 public sealed record McpServerSettings(string Type, string[] Tools, string? Command = null, string[]? Args = null, string? Url = null, Dictionary<string, string>? Env = null, Dictionary<string, string>? Headers = null, int? TimeoutMs = null);
 public sealed record LoopSettings(string Scope, string IdPrefix, string ProposalFile, string SpecRoot, string AnalysisTemplate, string[] CommonInputs, string[] VerifyIds, string[] AnalysisAcceptance, int MaxIterations = 20, LoopDecision[]? ApprovalRequiredFor = null);
 public enum LoopDecision { Deepen, ScaleUp, Pivot, RefuteBranch, Stop }

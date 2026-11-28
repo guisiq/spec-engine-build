@@ -14,7 +14,9 @@ public sealed class Engine(IAgentRunner agents, IVerifier verifier, ILocalDecisi
         return ManifestComposition.Resolve(manifest);
     }
 
-    public static void Validate(Manifest m)
+    public static void Validate(Manifest m) => Validate(m, null);
+
+    internal static void Validate(Manifest m, IReadOnlySet<string>? plannedInputs)
     {
         if (!Directory.Exists(m.Workspace) || m.Specs.Length == 0 || m.AuthorityFiles.Length == 0 || m.MaxAttempts is < 0 or > 20 || m.ContextChars < 1024 || m.AgentTimeoutSeconds < 1)
             throw new InvalidDataException("Manifesto incompleto ou orçamento inválido.");
@@ -36,7 +38,7 @@ public sealed class Engine(IAgentRunner agents, IVerifier verifier, ILocalDecisi
             if (spec.Criteria.Length == 0 || spec.Criteria.Select(c => c.Id).Distinct().Count() != spec.Criteria.Length) throw new InvalidDataException("Critérios ausentes/duplicados.");
             foreach (var c in spec.Criteria)
                 if (c.VerifyIds.Length == 0 || c.VerifyIds.Any(id => !m.Verification.Any(v => v.Id == id && v.Required))) throw new InvalidDataException("Critério sem gate obrigatório.");
-            foreach (var file in spec.Inputs) if (!File.Exists(Paths.Inside(m.Workspace, file))) throw new FileNotFoundException(file);
+            foreach (var file in spec.Inputs) if (!File.Exists(Paths.Inside(m.Workspace, file)) && plannedInputs?.Contains(file) != true) throw new FileNotFoundException(file);
             foreach (var root in spec.WritableRoots ?? []) _ = Paths.Inside(m.Workspace, root);
             if (spec.Parent is { } parent && (!byId.TryGetValue(parent, out var parentSpec) || parentSpec.Parent is not null || Array.IndexOf(m.Specs, parentSpec) <= Array.IndexOf(m.Specs, spec)))
                 throw new InvalidDataException("Subspec deve preceder uma spec pai sem pai: " + spec.Id);
@@ -44,6 +46,7 @@ public sealed class Engine(IAgentRunner agents, IVerifier verifier, ILocalDecisi
         ValidateDependencyDag(m.Specs, external);
         foreach (var root in m.WritableRoots) _ = Paths.Inside(m.Workspace, root);
         GraphValidator.Validate(m);
+        GraphSequence.Validate(m);
         LoopPlanner.Validate(m);
     }
 
@@ -108,6 +111,8 @@ public sealed class Engine(IAgentRunner agents, IVerifier verifier, ILocalDecisi
         var store = new Store(m.Workspace);
         var objective = m.Objectives?.FirstOrDefault(o => o.Specs.Contains(spec.Id, StringComparer.Ordinal));
         using var singleWriter = store.Lock(objective is null ? $"spec/{spec.Id}" : $"{objective.Id}/{spec.Id}");
+        if (store.Read<GraphCompletion>(spec.Id, "graph-completion.json") is not null)
+            throw new InvalidOperationException("A spec possui conclusão do modo Graph; o modo Standard não pode reutilizá-la: " + spec.Id);
         var manifestHash = ContractHash(m, spec);
         m = SpecProfilePolicy.For(m, spec.Id);
         foreach (var dep in spec.Dependencies)

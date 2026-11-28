@@ -1,1 +1,36 @@
-{"workloadProfile":"repository-maintenance","taskFamily":"repair","observedRuns":[{"runId":"long-1","passRate":0.9,"creditsSpent":100,"wallSeconds":40,"retries":2,"gateFailures":0},{"runId":"long-2","passRate":0.92,"creditsSpent":98,"wallSeconds":38,"retries":1,"gateFailures":0},{"runId":"long-3","passRate":0.91,"creditsSpent":102,"wallSeconds":41,"retries":1,"gateFailures":0}],"expectedFutureRuns":8,"expectedBenefitCreditsPerRun":20,"estimatedAnalysisCredits":30,"estimatedProbeCredits":15,"estimatedReviewCredits":10,"uncertaintyMargin":0.25}
+{
+    "workloadProfile": "repository-maintenance",
+    "taskFamily": "repair",
+    "observedRuns": [
+        {
+            "runId": "long-1",
+            "passRate": 0.9,
+            "creditsSpent": 100,
+            "wallSeconds": 40,
+            "retries": 2,
+            "gateFailures": 0
+        },
+        {
+            "runId": "long-2",
+            "passRate": 0.92,
+            "creditsSpent": 98,
+            "wallSeconds": 38,
+            "retries": 1,
+            "gateFailures": 0
+        },
+        {
+            "runId": "long-3",
+            "passRate": 0.91,
+            "creditsSpent": 102,
+            "wallSeconds": 41,
+            "retries": 1,
+            "gateFailures": 0
+        }
+    ],
+    "expectedFutureRuns": 8,
+    "expectedBenefitCreditsPerRun": 20,
+    "estimatedAnalysisCredits": 30,
+    "estimatedProbeCredits": 15,
+    "estimatedReviewCredits": 10,
+    "uncertaintyMargin": 0.25
+}

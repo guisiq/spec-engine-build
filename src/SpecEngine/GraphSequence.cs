@@ -1,0 +1,229 @@
+namespace SpecEngine;
+
+public sealed record GraphCompletion(string SpecId, string GraphId, string ContractHash, string Handoff, string AddendaHash, Dictionary<string, string?> Outputs, DateTimeOffset At);
+
+public static class GraphSequence
+{
+    private const string CompletionFile = "graph-completion.json";
+
+    public static void Validate(Manifest manifest)
+    {
+        if (manifest.Execution is { } configured && !Enum.IsDefined(configured.Mode))
+            throw new InvalidDataException("execution.mode inválido.");
+        if (manifest.Execution is { AutoApproveSplits: true, Mode: not ExecutionMode.Graph })
+            throw new InvalidDataException("execution.autoApproveSplits exige o modo Graph.");
+        if (manifest.Execution is not { Mode: ExecutionMode.Graph } execution) return;
+        if (string.IsNullOrWhiteSpace(execution.DefaultGraph))
+            throw new InvalidDataException("execution.defaultGraph é obrigatório no modo Graph.");
+        if (manifest.SpecProfiles?.Values.Any(p => p.AuthorityWrites is { Length: > 0 }) == true)
+            throw new InvalidDataException("authorityWrites não é suportado no modo Graph.");
+        foreach (var graphId in (manifest.SpecProfiles?.Values.Select(p => p.Graph).OfType<string>() ?? []).Append(execution.DefaultGraph).Distinct(StringComparer.Ordinal))
+        {
+            var graph = (manifest.Graphs ?? []).SingleOrDefault(g => g.Id == graphId)
+                ?? throw new InvalidDataException("Grafo de execução inexistente: " + graphId);
+            if (!graph.TerminalNodes.Contains("done", StringComparer.Ordinal))
+                throw new InvalidDataException("Grafo de execução exige terminal de sucesso 'done': " + graphId);
+            var middleware = graph.Middleware ?? manifest.Middleware;
+            if (middleware is not null && !middleware.Any(m => m.Name == "invariant-verifier" && m.Enabled))
+                throw new InvalidDataException("Grafo de execução exige invariant-verifier: " + graphId);
+        }
+    }
+
+    public static string GraphFor(Manifest manifest, string specId) =>
+        SpecProfilePolicy.Find(manifest, specId)?.Graph ?? manifest.Execution?.DefaultGraph
+        ?? throw new InvalidDataException("Grafo de execução não configurado: " + specId);
+
+    private static string Contract(Manifest manifest, SpecDefinition spec)
+    {
+        var graphId = GraphFor(manifest, spec.Id);
+        var profile = SpecProfilePolicy.Find(manifest, spec.Id);
+        return Identity.Text(Json.Encode(new
+        {
+            SpecContract = Engine.ContractHash(manifest, spec),
+            Graph = manifest.Graphs!.Single(g => g.Id == graphId),
+            manifest.RoleSets,
+            manifest.Middleware,
+            Profile = profile is null ? null : new { profile.Roles, profile.ContextChars, profile.MaxToolCalls, profile.AuthorityWrites, profile.CreditBudget, profile.Graph },
+            Authority = manifest.AuthorityFiles.Select(p => new { Path = p, Hash = Identity.FileHash(Paths.Inside(manifest.Workspace, p)) }),
+            Inputs = spec.Inputs.Select(p => new { Path = p, Hash = Identity.FileHash(Paths.Inside(manifest.Workspace, p)) }),
+        }));
+    }
+
+    public static bool IsDone(Manifest manifest, SpecDefinition spec)
+    {
+        var store = new Store(manifest.Workspace);
+        var verified = new HashSet<string>(StringComparer.Ordinal);
+        if (!CheckProof(spec)) return false;
+        ValidateOutputs(manifest, store);
+        return true;
+
+        bool CheckProof(SpecDefinition candidate)
+        {
+            if (verified.Contains(candidate.Id)) return true;
+            var completion = store.Read<GraphCompletion>(candidate.Id, CompletionFile);
+            if (completion is null) return false;
+            if (completion.SpecId != candidate.Id || completion.GraphId != GraphFor(manifest, candidate.Id) || completion.ContractHash != Contract(manifest, candidate) || completion.AddendaHash != AddendaHash(store, candidate.Id))
+                throw new InvalidOperationException("Conclusão de grafo incompatível com o contrato atual: " + candidate.Id);
+            foreach (var dependency in candidate.Dependencies)
+            {
+                if (ExternalGate.Find(manifest, dependency) is { } external) { ExternalGate.Check(manifest, external); continue; }
+                if (!CheckProof(manifest.Specs.Single(s => s.Id == dependency)))
+                    throw new InvalidOperationException("Dependência sem conclusão de grafo válida: " + dependency);
+            }
+            verified.Add(candidate.Id);
+            return true;
+        }
+    }
+
+    public static async Task<GraphExecutionResult?> RunAsync(Manifest manifest, SpecDefinition spec, GraphExecutor executor, CancellationToken ct, IAddendumRunner? addendumRunner = null)
+    {
+        var store = new Store(manifest.Workspace);
+        using var sequenceWriter = store.Lock("graph-sequence");
+        return await RunSpecAsync(manifest, spec, executor, store, ct, addendumRunner);
+    }
+
+    public static async Task RunPlanAsync(string manifestPath, string scope, string? from, string? to,
+        Func<Manifest, GraphExecutor> createExecutor, CancellationToken ct, Func<Manifest, Manifest>? configure = null,
+        Action<SpecDefinition, GraphExecutionResult?>? report = null, Action<string>? log = null)
+    {
+        var workspace = Engine.Load(manifestPath).Workspace;
+        var store = new Store(workspace);
+        using var sequenceWriter = store.Lock("graph-sequence");
+        var reported = new HashSet<string>(StringComparer.Ordinal);
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            var hash = Identity.FileHash(manifestPath);
+            var loaded = Engine.Load(manifestPath);
+            var manifest = configure?.Invoke(loaded) ?? loaded;
+            Engine.Validate(manifest);
+            if (manifest.Execution?.Mode != ExecutionMode.Graph || manifest.Workspace != workspace)
+                throw new InvalidOperationException("Modo ou workspace mudou durante a sequência Graph.");
+            var range = SpecSequence.Plan(manifest, scope, from, to);
+            var selected = range.Select(s => s.Id).ToHashSet(StringComparer.Ordinal);
+            // A range starting at the parent must still finish its split after a restart.
+            var plan = from is null ? range : SpecSequence.Plan(manifest, scope).Where(s => selected.Contains(s.Id) ||
+                range.Any(parent => parent.Id == s.Parent && parent.Dependencies.Contains(s.Id, StringComparer.Ordinal)));
+            var executor = createExecutor(manifest);
+            ValidateOutputs(manifest, store);
+            var replan = false;
+            foreach (var spec in plan.Where(s => !reported.Contains(s.Id)))
+            {
+                ct.ThrowIfCancellationRequested();
+                if (!manifest.Specs.Any(s => s.Parent == spec.Id) && store.Read<SplitPlanner.GraphSplit>(spec.Id, SplitPlanner.GraphCheckpoint) is { } pending)
+                {
+                    using var writer = store.Lock("spec/" + spec.Id);
+                    if (pending.ContractHash != Contract(manifest, spec)) throw new InvalidOperationException("Contrato da spec mudou antes de retomar a divisão: " + spec.Id);
+                    SplitPlanner.ApplyGraph(manifestPath, manifest, spec, store, pending, recovering: true);
+                    replan = true;
+                    break;
+                }
+                log?.Invoke("Executando " + spec.Id + " pelo grafo " + GraphFor(manifest, spec.Id) + "...");
+                var result = await RunSpecAsync(manifest, spec, executor, store, ct, null, manifestPath, hash);
+                report?.Invoke(spec, result);
+                if (result?.Split is not null) { replan = true; break; }
+                reported.Add(spec.Id);
+            }
+            if (!replan) return;
+        }
+    }
+
+    private static async Task<GraphExecutionResult?> RunSpecAsync(Manifest manifest, SpecDefinition spec, GraphExecutor executor, Store store,
+        CancellationToken ct, IAddendumRunner? addendumRunner, string? manifestPath = null, string? manifestHash = null)
+    {
+        using var writer = store.Lock("spec/" + spec.Id);
+        if (IsDone(manifest, spec)) return null;
+        if (store.Read<RunState>(spec.Id, "state.json") is not null)
+            throw new InvalidOperationException("A spec possui estado do modo Standard; não é possível reutilizá-lo no modo Graph: " + spec.Id);
+        if (store.Unconfirmed(spec.Id, manifest.Workspace).Length > 0)
+            throw new InvalidOperationException("Há operações de ferramenta não confirmadas; revise a recuperação antes de retomar: " + spec.Id);
+        foreach (var dependency in spec.Dependencies)
+        {
+            if (ExternalGate.Find(manifest, dependency) is { } external) { ExternalGate.Check(manifest, external); continue; }
+            var required = manifest.Specs.Single(s => s.Id == dependency);
+            if (!IsDone(manifest, required)) throw new InvalidOperationException("Dependência sem conclusão de grafo válida: " + dependency);
+        }
+        var graphId = GraphFor(manifest, spec.Id);
+        var contract = Contract(manifest, spec);
+        var excluded = (manifest.SnapshotExclude ?? []).Concat(manifest.HashIgnore ?? []).ToArray();
+        var before = Identity.Snapshot(manifest.Workspace, excluded);
+        var result = await executor.ExecuteAsync(manifest, graphId, spec, ct, manifestPath is not null && manifest.Execution?.AutoApproveSplits == true);
+        if (result.Split is { } proposal)
+        {
+            if (Contract(manifest, spec) != contract)
+                throw new InvalidOperationException("Contrato da spec mudou antes da divisão: " + spec.Id);
+            if (manifestPath is null || manifestHash is null) throw new InvalidOperationException("Divisão exige um manifesto persistente.");
+            var checkpoint = new SplitPlanner.GraphSplit(proposal, manifestHash, contract, Outputs(), DateTimeOffset.UtcNow);
+            SplitPlanner.ApplyGraph(manifestPath, manifest, spec, store, checkpoint, recovering: false);
+            return result;
+        }
+        EnsureSucceeded(manifest, spec, result);
+        var addenda = await VerifyAddenda.RunAsync(store, manifest, spec.Id, addendumRunner ?? new DotnetAddendumRunner(), ct);
+        if (addenda.Any(a => a.ExitCode != 0 || a.TimedOut))
+            throw new InvalidOperationException("Adendo de verificação falhou: " + string.Join(", ", addenda.Where(a => a.ExitCode != 0 || a.TimedOut).Select(a => a.Id)));
+        if (Contract(manifest, spec) != contract)
+            throw new InvalidOperationException("Contrato, arquivo de autoridade ou entrada da spec foi alterado durante a execução: " + spec.Id);
+        var handoff = result.State!["handoff"];
+        store.Write(spec.Id, CompletionFile, new GraphCompletion(spec.Id, graphId, contract, handoff, AddendaHash(store, spec.Id), Outputs(), DateTimeOffset.UtcNow));
+        store.Event(Guid.NewGuid().ToString("N"), "GraphSpecCompleted", new { spec = spec.Id, graph = graphId }, spec.Id);
+        return result;
+
+        Dictionary<string, string?> Outputs()
+        {
+            var after = Identity.Snapshot(manifest.Workspace, excluded);
+            return Identity.Changed(before, after).ToDictionary(path => path, path => after.GetValueOrDefault(path), StringComparer.Ordinal);
+        }
+    }
+
+    private static void ValidateOutputs(Manifest manifest, Store store)
+    {
+        var latest = new Dictionary<string, string?>(StringComparer.Ordinal);
+        var completions = manifest.Specs.Select(s => store.Read<GraphCompletion>(s.Id, CompletionFile)).OfType<GraphCompletion>()
+            .Select(c => (c.SpecId, c.At, c.Outputs));
+        var splits = manifest.Specs.Select(s => store.Read<SplitPlanner.GraphSplit>(s.Id, SplitPlanner.GraphCheckpoint)).OfType<SplitPlanner.GraphSplit>()
+            .Select(s => (SpecId: s.Proposal.Parent, s.At, s.Outputs));
+        foreach (var proof in completions.Concat(splits).OrderBy(p => p.At))
+        {
+            if (proof.Outputs is null) throw new InvalidDataException("Conclusão de grafo sem hashes de saída: " + proof.SpecId);
+            foreach (var output in proof.Outputs) latest[output.Key] = output.Value;
+        }
+        foreach (var (relative, expected) in latest)
+        {
+            var path = Paths.Inside(manifest.Workspace, relative);
+            var actual = File.Exists(path) ? Identity.FileHash(path) : null;
+            if (actual != expected) throw new InvalidOperationException("Saída de grafo alterada após a conclusão: " + relative);
+        }
+    }
+
+    private static string AddendaHash(Store store, string specId)
+    {
+        var records = VerifyAddenda.List(store, specId);
+        foreach (var record in records)
+        {
+            var path = Path.Combine(VerifyAddenda.Dir(store, specId), record.Name + ".cs");
+            if (!File.Exists(path) || Identity.FileHash(path) != record.Sha256)
+                throw new InvalidDataException("Adendo ausente ou adulterado: " + record.Name);
+        }
+        return Identity.Text(Json.Encode(records));
+    }
+
+    private static void EnsureSucceeded(Manifest manifest, SpecDefinition spec, GraphExecutionResult result)
+    {
+        if (result.TerminalNode != "done" || result.NodeResults.LastOrDefault() is not { Verdict: Verdict.Pass, Outcome: LoopOutcome.Active })
+            throw new InvalidOperationException("Grafo não concluiu com sucesso: " + spec.Id + " (" + result.TerminalNode + ").");
+        if (result.State is null || !result.State.TryGetValue("coveredCriteria", out var coveredJson) ||
+            !result.State.TryGetValue("findings", out var findingsJson) || !result.State.TryGetValue("handoff", out var handoff))
+            throw new InvalidDataException("Grafo não produziu resultado completo para " + spec.Id);
+        var covered = Json.Decode<string[]>(coveredJson);
+        if (spec.Criteria.Any(c => !covered.Contains(c.Id, StringComparer.Ordinal)) || Json.Decode<Finding[]>(findingsJson).Length != 0)
+            throw new InvalidDataException("Resultado de grafo sem cobertura completa ou com findings: " + spec.Id);
+        Engine.ValidateHandoff(handoff, manifest.HandoffHeadings);
+        var graph = manifest.Graphs!.Single(g => g.Id == result.GraphId);
+        var roles = GraphValidator.Roles(manifest, graph.RoleSet);
+        var lastWrite = Array.FindLastIndex(result.NodeResults, n => graph.Nodes.FirstOrDefault(x => x.Id == n.NodeId) is { Type: GraphNodeType.Agent } node && roles[node.EffectiveRole].Capabilities.Contains(RoleCapability.Write));
+        var gates = result.NodeResults.Skip(lastWrite + 1).SelectMany(n => n.Commands ?? []).GroupBy(c => c.Id, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.Last(), StringComparer.Ordinal);
+        foreach (var id in spec.Criteria.SelectMany(c => c.VerifyIds).Distinct(StringComparer.Ordinal))
+            if (!gates.TryGetValue(id, out var gate) || gate.ExitCode != 0 || gate.TimedOut)
+                throw new InvalidDataException("Gate obrigatório ausente ou falhou após a última escrita: " + id);
+    }
+}

@@ -15,7 +15,7 @@ public sealed record AgentSubmission(
     VerifyAddendumRequest[]? VerifyAddenda = null,
     SplitProposal? Split = null)
 {
-    public AgentResult Validate(SpecDefinition spec, Role role)
+    public AgentResult Validate(SpecDefinition spec, Role role, bool allowPartialPass = false)
     {
         if (string.IsNullOrWhiteSpace(Summary)) throw new InvalidDataException("summary é obrigatório.");
         if (string.IsNullOrWhiteSpace(Handoff)) throw new InvalidDataException("handoff é obrigatório.");
@@ -33,7 +33,7 @@ public sealed record AgentSubmission(
                 throw new InvalidDataException("Critério desconhecido em finding: " + finding.CriterionId);
         }
         if (Verdict == Verdict.Pass && Findings.Length > 0) throw new InvalidDataException("verdict Pass não pode conter findings.");
-        if (Verdict == Verdict.Pass && !spec.Criteria.All(c => CoveredCriteria.Contains(c.Id, StringComparer.Ordinal)))
+        if (Verdict == Verdict.Pass && !(allowPartialPass && (role is Role.Architect or Role.Analyst)) && !spec.Criteria.All(c => CoveredCriteria.Contains(c.Id, StringComparer.Ordinal)))
             throw new InvalidDataException("verdict Pass exige cobertura de todos os critérios da spec.");
         if (VerifyAddenda is { Length: > 0 } && role is not (Role.Reviewer or Role.Analyst))
             throw new InvalidDataException("verifyAddenda só pode ser enviado por Reviewer ou Analyst.");
@@ -44,13 +44,13 @@ public sealed record AgentSubmission(
         return new(Verdict, Summary, CoveredCriteria, Findings, Handoff, Memories, Progress, VerifyAddenda, Split);
     }
 
-    public static AgentResult Parse(JsonElement value, SpecDefinition spec, Role role)
+    public static AgentResult Parse(JsonElement value, SpecDefinition spec, Role role, bool allowPartialPass = false)
     {
         if (value.ValueKind != JsonValueKind.Object) throw new InvalidDataException("engine_submit exige um objeto result.");
         AgentSubmission submission;
         try { submission = JsonSerializer.Deserialize<AgentSubmission>(value, Json.Options) ?? throw new InvalidDataException("Resultado vazio."); }
         catch (JsonException ex) { throw new InvalidDataException("Resultado inválido: " + SafeJsonError(ex)); }
-        return submission.Validate(spec, role);
+        return submission.Validate(spec, role, allowPartialPass);
     }
 
     private static string SafeJsonError(JsonException ex)

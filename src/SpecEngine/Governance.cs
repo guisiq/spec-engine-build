@@ -88,8 +88,10 @@ public static class SpecProfilePolicy
         foreach (var (name, p) in m.SpecProfiles ?? [])
         {
             Paths.Id(name);
-            if (p.Specs is null || p.Roles is null && p.ContextChars is null && p.MaxToolCalls is null && p.AuthorityWrites is null && p.CreditBudget is null)
+            if (p.Specs is null || p.Roles is null && p.ContextChars is null && p.MaxToolCalls is null && p.AuthorityWrites is null && p.CreditBudget is null && p.Graph is null)
                 throw new InvalidDataException($"specProfiles.{name}: specs e ao menos uma substituição (roles, contextChars, maxToolCalls, authorityWrites, creditBudget) são obrigatórios.");
+            if (p.Graph is not null && !(m.Graphs ?? []).Any(g => g.Id == p.Graph))
+                throw new InvalidDataException($"specProfiles.{name}: grafo inexistente: {p.Graph}.");
             if (p.ContextChars is < 1024 || p.MaxToolCalls is < 1 or > 10000)
                 throw new InvalidDataException($"specProfiles.{name}: contextChars >= 1024 e maxToolCalls 1..10000.");
             foreach (var file in p.AuthorityWrites ?? [])
@@ -188,7 +190,7 @@ public static partial class VerifyAddenda
     }
 }
 
-/// <summary>Analyst-proposed decomposition of one spec into a sequential chain of 2..5 subspecs, applied only on explicit approval.</summary>
+/// <summary>Analyst-proposed decomposition into a sequential chain of 2..5 subspecs.</summary>
 public static partial class SplitPlanner
 {
     public const string ProposalFile = "split-proposal.json";
@@ -205,6 +207,7 @@ public static partial class SplitPlanner
         var ids = new HashSet<string>();
         foreach (var s in p.Subspecs)
         {
+            if (s is null) { errors.Add("Subspec vazia."); continue; }
             if (!Regex.IsMatch(s.Id ?? "", "^" + prefix + "[a-z]{1,2}-[a-z0-9]+(-[a-z0-9]+)*$") || s.Id!.Length > 80) errors.Add($"{s.Id}: id deve ser {spec.Id.Split('-')[0]}<a-z>{{1,2}}-slug.");
             else if (!ids.Add(s.Id) || m.Specs.Any(x => x.Id == s.Id) || (m.ExternalPrerequisites?.Any(x => x.SpecId == s.Id) ?? false)) errors.Add($"{s.Id}: id duplicado ou existente.");
             if (string.IsNullOrWhiteSpace(s.Title) || string.IsNullOrWhiteSpace(s.Goal)) errors.Add($"{s.Id}: title e goal obrigatórios.");
@@ -229,29 +232,7 @@ public static partial class SplitPlanner
         if (state?.PendingSplit is null || !File.Exists(proposalPath)) throw new InvalidOperationException("Nenhuma proposta de divisão pendente para " + specId);
         if (Identity.FileHash(proposalPath) != state.PendingSplit) throw new InvalidDataException("Proposta de divisão alterada após o registro; aprovação recusada.");
         var proposal = Json.Decode<SplitProposal>(File.ReadAllText(proposalPath));
-        var errors = Validate(m, parent, proposal);
-        if (errors.Length > 0) throw new InvalidDataException("Proposta inválida: " + string.Join("; ", errors));
-
-        var parentSpecFile = parent.Inputs.FirstOrDefault(i => Path.GetFileName(i) == "spec.md");
-        var root = parentSpecFile is null ? "changes/splits" : Path.GetDirectoryName(Path.GetDirectoryName(parentSpecFile.Replace('\\', '/'))) ?? "";
-        var verifyIds = parent.Criteria.SelectMany(c => c.VerifyIds).Distinct().ToArray();
-        var created = new List<SpecDefinition>();
-        foreach (var s in proposal.Subspecs)
-        {
-            var relative = (root.Length == 0 ? s.Id : root.Replace('\\', '/') + "/" + s.Id) + "/spec.md";
-            var full = Paths.Inside(m.Workspace, relative);
-            if (File.Exists(full)) throw new InvalidOperationException("Documento de subspec já existe: " + relative);
-            Store.Atomic(full, Document(parent, proposal, s));
-            created.Add(new SpecDefinition(s.Id, parent.Scope, created.Count == 0 ? parent.Dependencies : [created[^1].Id],
-                parent.Inputs.Append(relative).ToArray(), s.Acceptance.Select((a, i) => new Criterion($"{s.Id}-A{i + 1}", a, verifyIds)).ToArray(),
-                parent.Id, parent.WritableRoots));
-        }
-        var newParent = parent with { Dependencies = parent.Dependencies.Concat(created.Select(c => c.Id)).Distinct().ToArray() };
-        var specs = raw.Specs.SelectMany(s => s.Id == parent.Id ? created.Append(newParent) : [s]).ToArray();
-        var updated = raw with { Specs = specs };
-        Engine.Validate(updated with { Workspace = m.Workspace });
-        Store.Atomic(Path.GetFullPath(manifestPath), JsonSerializer.Serialize(updated, Compact));
-        var ids = created.Select(c => c.Id).ToArray();
+        var ids = Materialize(manifestPath, raw, m, parent, proposal);
         store.Write(specId, "applied-split.json", new { proposal = state.PendingSplit, subspecs = ids, at = DateTimeOffset.UtcNow });
         store.Write(specId, "state.json", state with
         {
@@ -259,6 +240,67 @@ public static partial class SplitPlanner
             Message = "Divisão aprovada e aplicada: " + string.Join(", ", ids) + "; esta spec retoma depois delas.",
         });
         store.Event(Guid.NewGuid().ToString("N"), "SplitApplied", new { parent = specId, subspecs = ids }, specId);
+        return ids;
+    }
+
+    internal const string GraphCheckpoint = "graph-split.json";
+    internal sealed record GraphSplit(SplitProposal Proposal, string ManifestHash, string ContractHash, Dictionary<string, string?> Outputs, DateTimeOffset At);
+
+    internal static void ApplyGraph(string path, Manifest manifest, SpecDefinition parent, Store store, GraphSplit split, bool recovering)
+    {
+        using var writer = store.Lock();
+        if (manifest.Execution is not { Mode: ExecutionMode.Graph, AutoApproveSplits: true } || Identity.FileHash(path) != split.ManifestHash)
+            throw new InvalidOperationException("Manifesto ou política de divisão mudou durante a execução: " + parent.Id);
+        if (manifest.Specs.Any(s => s.Parent == parent.Id)) throw new InvalidDataException("A spec já foi dividida: " + parent.Id);
+        var raw = Json.Decode<Manifest>(File.ReadAllText(path));
+        var ids = Materialize(path, raw, manifest, parent, split.Proposal, recovering,
+            () => store.Write(parent.Id, GraphCheckpoint, split));
+        store.Event(Guid.NewGuid().ToString("N"), "SplitApplied", new { parent = parent.Id, subspecs = ids, automatic = true }, parent.Id);
+    }
+
+    private static string[] Materialize(string manifestPath, Manifest raw, Manifest m, SpecDefinition parent, SplitProposal proposal, bool recovering = false, Action? beforeWrite = null)
+    {
+        var errors = Validate(m, parent, proposal);
+        if (errors.Length > 0) throw new InvalidDataException("Proposta inválida: " + string.Join("; ", errors));
+
+        var parentSpecFile = parent.Inputs.LastOrDefault(i => Path.GetFileName(i) == "spec.md");
+        var root = parentSpecFile is null ? "changes/splits" : Path.GetDirectoryName(Path.GetDirectoryName(parentSpecFile.Replace('\\', '/'))) ?? "";
+        var verifyIds = parent.Criteria.SelectMany(c => c.VerifyIds).Distinct().ToArray();
+        var created = new List<SpecDefinition>();
+        var documents = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var s in proposal.Subspecs)
+        {
+            var relative = (root.Length == 0 ? s.Id : root.Replace('\\', '/') + "/" + s.Id) + "/spec.md";
+            var full = Paths.Inside(m.Workspace, relative);
+            var document = Document(parent, proposal, s);
+            if (Directory.Exists(full) || File.Exists(full) && (!recovering || File.ReadAllText(full) != document))
+                throw new InvalidOperationException("Documento de subspec já existe: " + relative);
+            if (File.Exists(Path.GetDirectoryName(full))) throw new IOException("O diretório da subspec é um arquivo: " + s.Id);
+            documents.Add(relative, document);
+            created.Add(new SpecDefinition(s.Id, parent.Scope, created.Count == 0 ? parent.Dependencies : [created[^1].Id],
+                parent.Inputs.Append(relative).ToArray(), s.Acceptance.Select((a, i) => new Criterion($"{s.Id}-A{i + 1}", a, verifyIds)).ToArray(),
+                parent.Id, parent.WritableRoots));
+        }
+        var newParent = parent with { Dependencies = parent.Dependencies.Concat(created.Select(c => c.Id)).Distinct().ToArray() };
+        var specs = raw.Specs.SelectMany(s => s.Id == parent.Id ? created.Append(newParent) : [s]).ToArray();
+        var ids = created.Select(c => c.Id).ToArray();
+        string[] IncludeChildren(string[] members) => members.Contains(parent.Id, StringComparer.Ordinal) ? [.. members, .. ids] : members;
+        var updated = raw with { Specs = specs };
+        if (m.Execution?.Mode == ExecutionMode.Graph)
+            updated = updated with
+            {
+                SpecProfiles = raw.SpecProfiles?.ToDictionary(kv => kv.Key, kv => kv.Value with { Specs = IncludeChildren(kv.Value.Specs) }),
+                Objectives = raw.Objectives?.Select(o => o with { Specs = IncludeChildren(o.Specs) }).ToArray(),
+            };
+        Engine.Validate(ManifestComposition.Resolve(updated with { Workspace = m.Workspace }), documents.Keys.ToHashSet(StringComparer.Ordinal));
+        beforeWrite?.Invoke();
+        foreach (var (relative, document) in documents)
+        {
+            var full = Paths.Inside(m.Workspace, relative);
+            if (recovering && File.Exists(full) && File.ReadAllText(full) == document) continue;
+            Store.Atomic(full, document, overwrite: false);
+        }
+        Store.Atomic(Path.GetFullPath(manifestPath), JsonSerializer.Serialize(updated, Compact));
         return ids;
     }
     public static void Discard(Manifest m, string specId)
@@ -277,7 +319,7 @@ public static partial class SplitPlanner
             # Subspec: {s.Title}
 
             **Feature ID:** {s.Id}
-            **Parent:** {parent.Id} (divisão aprovada explicitamente; executa antes da spec pai)
+            **Parent:** {parent.Id} (executa antes da spec pai)
 
             ## Goal
 
