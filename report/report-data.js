@@ -27,7 +27,7 @@
     const noWorse = a.passRate >= b.passRate && a.creditsSpent <= b.creditsSpent && a.totalRetries <= b.totalRetries && a.wallSeconds <= b.wallSeconds && a.gateFailures <= b.gateFailures;
     return noWorse && (a.passRate > b.passRate || a.creditsSpent < b.creditsSpent || a.totalRetries < b.totalRetries || a.wallSeconds < b.wallSeconds || a.gateFailures < b.gateFailures);
   };
-  function summarizeGraph(journal) {
+  function summarizeGraph(journal, runs = new Map()) {
     const entries = new Map();
     for (const event of journal) {
       if (!["NodeEntered", "NodeCompleted", "EdgeTaken", "MiddlewareRejected", "GraphStopped"].includes(event.kind)) continue;
@@ -35,6 +35,8 @@
       let graph = entries.get(key);
       if (!graph) entries.set(key, graph = { specId:event.specId, graph:d.graph, nodePath:d.nodePath ?? "", nodes:new Map(), transitions:new Map(), rejections:[], terminal:null, lastAt:null });
       graph.lastAt = event.at ?? graph.lastAt;
+      if (graph.executionId !== event.executionId) graph.terminal = null;
+      graph.executionId = event.executionId;
       if (event.kind === "NodeEntered") {
         const node = graph.nodes.get(d.node) ?? { id:d.node, visits:0, result:null, branches:[] };
         node.visits = Math.max(node.visits, Number(d.visit ?? 0)); graph.nodes.set(d.node, node);
@@ -49,7 +51,70 @@
       } else if (event.kind === "MiddlewareRejected") graph.rejections.push({ at:event.at, node:d.node, phase:d.phase, outcome:d.outcome, stopReason:d.stopReason, error:d.error });
       else if (event.kind === "GraphStopped") graph.terminal = { node:d.terminal, reason:d.stopReason, remainingCredits:d.remainingCredits };
     }
-    return [...entries.values()].map(graph => ({ ...graph, nodes:[...graph.nodes.values()], transitions:[...graph.transitions.values()] }));
+    return [...entries.values()].map(graph => {
+      const run = runs.get(graph.executionId);
+      const terminal = graph.terminal ?? (run?.state ? { node:run.state, reason:run.state } : null);
+      return { ...graph, terminal, nodes:[...graph.nodes.values()], transitions:[...graph.transitions.values()] };
+    });
+  }
+  // O modo Graph não grava specs/<id>/state.json; a fase vem das provas de conclusão, do run.json do trace e do journal.
+  function graphSpecState(specId, journal, runs, completion, split) {
+    const events = journal.filter(event => event.specId === specId), entered = events.filter(event => event.kind === "NodeEntered");
+    if (!entered.length && !completion && !split) return null;
+    const executions = [...new Set(entered.map(event => event.executionId))], latest = executions.at(-1), current = events.filter(event => event.executionId === latest);
+    const nodeEvent = current.filter(event => event.kind === "NodeEntered").at(-1), node = nodeEvent?.data, lastAt = current.at(-1)?.at ?? events.at(-1)?.at ?? null;
+    const fatal = current.filter(event => event.kind === "MiddlewareRejected" && event.data?.phase !== "tool").at(-1)?.data;
+    const where = node ? (node.depth ? `${node.nodePath}/${node.node}` : node.node) : null, run = runs.get(latest);
+    const state = { mode:"Graph", attempts:executions.length, findings:[], node:where, executionId:latest ?? null, lastActivity:lastAt, at:nodeEvent?.at ?? lastAt };
+    if (completion) return { ...state, phase:"Done", at:completion.at, message:`Concluída pelo grafo ${completion.graphId} em ${completion.at}` };
+    if (split && !entered.some(event => Date.parse(event.at) > Date.parse(split.at))) return { ...state, phase:"AwaitingSubspecs", at:split.at, message:`Divisão aplicada: ${(split.proposal?.subspecs ?? []).map(sub => sub.id).join(", ")}` };
+    if (run?.state === "Falhou" || run?.state === "SplitProposed" || fatal) return { ...state, phase:"Blocked", at:run?.finishedAt ?? lastAt, message:fatal ? `${fatal.node} (${fatal.phase}): ${fatal.error}` : run.state === "SplitProposed" ? "Divisão proposta não foi aplicada" : `Execução ${latest} falhou no nó ${where}` };
+    if (run?.state === "PausedByDeadline") return { ...state, phase:"Paused", at:run.finishedAt ?? lastAt, message:`Pausada por deadline no nó ${where}` };
+    if (run?.state) return { ...state, phase:"Verifying", at:run.finishedAt ?? lastAt, message:`Grafo terminou (${run.state}); conclusão ainda não registrada` };
+    return { ...state, phase:"Running", message:`Nó ${where} · última atividade ${lastAt}` };
+  }
+  // O modo Graph não grava envelope.json nem AgentCompleted: cada visita a um nó agente vira uma execução de agente.
+  // Papel, modelo e limite vêm de NodeEntered/AgentInvoked; em journals antigos, do ToolIntent e do crédito gravado no intervalo do nó.
+  function graphAgents(specId, journal, credits = [], runs = new Map()) {
+    const order = [], open = new Map(), agents = [], key = (runId, d) => `${runId}|${d.nodePath ?? ""}|${d.node}`;
+    const list = value => { if (Array.isArray(value)) return value; try { const parsed = JSON.parse(value); return Array.isArray(parsed) ? parsed : null; } catch { return null; } };
+    for (const event of journal) {
+      if (event.specId !== specId) continue;
+      const d = event.data ?? {}, runId = event.executionId;
+      if (event.kind === "NodeEntered") {
+        if (!order.includes(runId)) order.push(runId);
+        const agent = { executionId:`${runId}:${d.nodePath ? d.nodePath + "/" : ""}${d.node}#${d.visit ?? 1}`, runId, graph:d.graph, node:d.node, nodePath:d.nodePath ?? "", visit:d.visit ?? 1,
+          attempt:order.length, at:event.at, end:null, type:d.type ?? null, agent:d.type === "Agent", role:d.role ?? null, model:null, maxAiCredits:null, agentId:null, callIds:[], verdict:null, coveredCriteria:null, summary:null, error:null };
+        agents.push(agent); open.set(key(runId, d), agent);
+      } else if (event.kind === "AgentInvoked") {
+        const agent = open.get(key(runId, d)); if (agent) Object.assign(agent, { agent:true, role:d.role ?? agent.role, model:d.model ?? null, maxAiCredits:d.maxAiCredits ?? null, agentId:d.agentId ?? null });
+      } else if (event.kind === "ToolIntent") {
+        const agent = [...open.values()].filter(a => a.runId === runId && (a.type == null || a.type === "Agent") && (a.role == null || a.role === d.role)).at(-1);
+        if (agent) { agent.agent = true; agent.role ??= d.role ?? null; if (d.callId) agent.callIds.push(d.callId); }
+      } else if (event.kind === "NodeCompleted" || event.kind === "MiddlewareRejected" && d.phase !== "tool") {
+        const agent = open.get(key(runId, d)); if (!agent) continue;
+        open.delete(key(runId, d)); agent.end = event.at;
+        if (event.kind === "MiddlewareRejected") { agent.verdict = d.phase === "before" ? "Bloqueado antes de iniciar" : `Rejeitado (${d.phase})`; agent.error = d.error ?? d.stopReason ?? null; continue; }
+        if (d.result?.type) { agent.type = d.result.type; agent.agent = d.result.type === "Agent"; }
+        agent.verdict = d.verdict ?? d.result?.verdict ?? null; agent.coveredCriteria = list(d.input?.coveredCriteria); agent.summary = d.input?.summary ?? null;
+      }
+    }
+    const tagged = new Set(agents.map(agent => agent.agentId).filter(Boolean)), used = new Set();
+    const attach = (agent, credit) => { used.add(credit); Object.assign(agent, { credit, agent:true, role:agent.role ?? credit.role, model:agent.model ?? credit.model }); };
+    for (const agent of agents) {
+      const credit = agent.agentId && credits.find(c => c.executionId === agent.agentId);
+      if (credit) attach(agent, credit);
+    }
+    for (const agent of agents) {
+      if (agent.credit || agent.agentId || !agent.end || agent.type && agent.type !== "Agent") continue;
+      const from = Date.parse(agent.at), to = Date.parse(agent.end) + 5000;
+      const credit = credits.filter(c => !used.has(c) && !tagged.has(c.executionId) && Date.parse(c.at) >= from && Date.parse(c.at) <= to && (!agent.role || c.role === agent.role)).at(-1);
+      if (credit) attach(agent, credit);
+    }
+    const nodeKey = agent => `${agent.graph}|${agent.nodePath}|${agent.node}`, knownRoles = new Map(agents.filter(agent => agent.agent).map(agent => [nodeKey(agent), agent.role]));
+    for (const agent of agents) if (!agent.agent && agent.type == null && knownRoles.has(nodeKey(agent))) { agent.agent = true; agent.role ??= knownRoles.get(nodeKey(agent)); }
+    for (const agent of agents) agent.finished = !!agent.end || runs.has(agent.runId) || agent.runId !== order.at(-1);
+    return agents.filter(agent => agent.agent);
   }
   function extractProgress(text, progress) {
     const tail = String(text ?? ""), match = tail.match(/\[PROGRESSO\]\s*(\d+)\s*\/\s*(\d+)/gi)?.at(-1)?.match(/(\d+)\s*\/\s*(\d+)/);
@@ -165,10 +230,15 @@
     constructor(workspace, sessions = null) { this.workspace = new DirectoryReader(workspace); this.sessions = sessions ? new DirectoryReader(sessions) : null; this.sessionCache = new Map(); }
     async read() {
       const reader = this.workspace, warnings = new Set(), specs = [];
-      const journal = await reader.lines(".spec-engine/journal.jsonl", warnings);
+      const journal = await reader.lines(".spec-engine/journal.jsonl", warnings), runs = new Map();
+      for (const objective of await reader.directories(".spec-engine/traces", true)) for (const run of await reader.directories(`.spec-engine/traces/${objective}`, true)) {
+        const metadata = await reader.json(`.spec-engine/traces/${objective}/${run}/run.json`, true); if (metadata) runs.set(metadata.runId ?? run, metadata);
+      }
       for (const id of await reader.directories(".spec-engine/specs")) {
         const base = `.spec-engine/specs/${id}`;
         const spec = { id, state:await reader.json(`${base}/state.json`, true), credits:await reader.lines(`${base}/credits.jsonl`, warnings, true), progress:await reader.lines(`${base}/progress.jsonl`, warnings, true), envelopes:[], verifications:[] };
+        spec.state ??= graphSpecState(id, journal, runs, await reader.json(`${base}/graph-completion.json`, true), await reader.json(`${base}/graph-split.json`, true));
+        spec.graphAgents = graphAgents(id, journal, spec.credits, runs);
         for (const run of await reader.directories(`${base}/runs`, true)) {
           const envelope = await reader.json(`${base}/runs/${run}/envelope.json`, true); if (envelope) spec.envelopes.push(envelope);
           const path = `${base}/runs/${run}/verification.json`, file = await reader.file(path, true);
@@ -178,7 +248,7 @@
       }
       const sessions = [];
       if (this.sessions) {
-        const ids = new Set(specs.flatMap(spec => spec.envelopes.map(envelope => envelope.executionId)));
+        const ids = new Set(specs.flatMap(spec => [...spec.envelopes.map(envelope => envelope.executionId), ...spec.graphAgents.map(agent => agent.runId)]));
         for (const directory of await this.sessions.directories("")) {
           const yaml = await this.sessions.text(`${directory}/workspace.yaml`, true), cwd = yaml?.match(/^cwd:\s*(.+)$/m)?.[1];
           const execution = cwd?.match(/[\\/]\.spec-engine[\\/]runtime[\\/]([^\\/\r\n"']+)/i)?.[1]?.trim(); if (!execution || !ids.has(execution)) continue;
@@ -194,7 +264,7 @@
       for (const file of await reader.files(`${archiveRoot}/snapshots`, true)) if (file.endsWith(".json")) snapshots.push(await reader.json(`${archiveRoot}/snapshots/${file}`));
       snapshots.sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
       const frontier = snapshots.filter(candidate => !snapshots.some(other => other.harnessHash !== candidate.harnessHash && dominates(other, candidate)));
-      const result = { generatedAt:new Date().toISOString(), journal, specs, sessions, graphs:summarizeGraph(journal),
+      const result = { generatedAt:new Date().toISOString(), journal, specs, sessions, graphs:summarizeGraph(journal, runs),
         harness:{ active:await reader.json(`${archiveRoot}/active.json`, true), history, snapshots, frontier, rollbacks:await reader.lines(`${archiveRoot}/rollbacks.jsonl`, warnings, true) },
         activity:await this.readActivity(warnings), warnings:[...warnings] };
       root.SpecReportLatest = result; return result;
@@ -247,7 +317,7 @@
     root.addEventListener?.("load", initial);
     root.setInterval?.(() => renderHarnessObservability(root.SpecReportLatest), 1000);
   }
-  const api = { DirectoryReader, ReportSource, ServerReportSource, parseLines, summarizeSession, summarizeGraph, extractProgress, renderHarnessObservability, directoryFromFiles };
+  const api = { DirectoryReader, ReportSource, ServerReportSource, parseLines, summarizeSession, summarizeGraph, graphAgents, extractProgress, renderHarnessObservability, directoryFromFiles };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.SpecReportFiles = api;
 })(globalThis);

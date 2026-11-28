@@ -12,6 +12,10 @@ public static class GraphSequence
             throw new InvalidDataException("execution.mode inválido.");
         if (manifest.Execution is { AutoApproveSplits: true, Mode: not ExecutionMode.Graph })
             throw new InvalidDataException("execution.autoApproveSplits exige o modo Graph.");
+        if (manifest.Execution is { } policy && !Enum.IsDefined(policy.ExternalEdits))
+            throw new InvalidDataException("execution.externalEdits inválido.");
+        if (manifest.Execution is { ExternalEdits: ExternalEditPolicy.Warn, Mode: not ExecutionMode.Graph })
+            throw new InvalidDataException("execution.externalEdits=Warn exige o modo Graph.");
         if (manifest.Execution is not { Mode: ExecutionMode.Graph } execution) return;
         if (string.IsNullOrWhiteSpace(execution.DefaultGraph))
             throw new InvalidDataException("execution.defaultGraph é obrigatório no modo Graph.");
@@ -62,7 +66,10 @@ public static class GraphSequence
             if (verified.Contains(candidate.Id)) return true;
             var completion = store.Read<GraphCompletion>(candidate.Id, CompletionFile);
             if (completion is null) return false;
-            if (completion.SpecId != candidate.Id || completion.GraphId != GraphFor(manifest, candidate.Id) || completion.ContractHash != Contract(manifest, candidate) || completion.AddendaHash != AddendaHash(store, candidate.Id))
+            if (completion.SpecId != candidate.Id || completion.GraphId != GraphFor(manifest, candidate.Id) || completion.AddendaHash != AddendaHash(store, candidate.Id))
+                throw new InvalidOperationException("Conclusão de grafo incompatível com o contrato atual: " + candidate.Id);
+            var current = Contract(manifest, candidate);
+            if (completion.ContractHash != current && !ExternalEdits.Accept(manifest, store, "contract", candidate.Id, completion.ContractHash, current, candidate.Id))
                 throw new InvalidOperationException("Conclusão de grafo incompatível com o contrato atual: " + candidate.Id);
             foreach (var dependency in candidate.Dependencies)
             {
@@ -113,7 +120,9 @@ public static class GraphSequence
                 if (!manifest.Specs.Any(s => s.Parent == spec.Id) && store.Read<SplitPlanner.GraphSplit>(spec.Id, SplitPlanner.GraphCheckpoint) is { } pending)
                 {
                     using var writer = store.Lock("spec/" + spec.Id);
-                    if (pending.ContractHash != Contract(manifest, spec)) throw new InvalidOperationException("Contrato da spec mudou antes de retomar a divisão: " + spec.Id);
+                    var resumed = Contract(manifest, spec);
+                    if (pending.ContractHash != resumed && !ExternalEdits.Accept(manifest, store, "split-contract", spec.Id, pending.ContractHash, resumed, spec.Id))
+                        throw new InvalidOperationException("Contrato da spec mudou antes de retomar a divisão: " + spec.Id);
                     SplitPlanner.ApplyGraph(manifestPath, manifest, spec, store, pending, recovering: true);
                     replan = true;
                     break;
@@ -135,8 +144,15 @@ public static class GraphSequence
         if (IsDone(manifest, spec)) return null;
         if (store.Read<RunState>(spec.Id, "state.json") is not null)
             throw new InvalidOperationException("A spec possui estado do modo Standard; não é possível reutilizá-lo no modo Graph: " + spec.Id);
-        if (store.Unconfirmed(spec.Id, manifest.Workspace).Length > 0)
-            throw new InvalidOperationException("Há operações de ferramenta não confirmadas; revise a recuperação antes de retomar: " + spec.Id);
+        var unconfirmed = store.Unconfirmed(spec.Id, manifest.Workspace);
+        if (unconfirmed.Length > 0)
+        {
+            if (!ExternalEdits.Tolerated(manifest))
+                throw new InvalidOperationException("Há operações de ferramenta não confirmadas; revise a recuperação antes de retomar: " + spec.Id);
+            foreach (var operation in unconfirmed)
+                store.Event(operation.ExecutionId, "ToolFailed", new { callId = operation.CallId, name = operation.Tool, error = "Operação interrompida sem confirmação; aceita por execution.externalEdits=Warn.", elapsedMs = 0, abandoned = true, target = operation.Target, currentHash = operation.CurrentHash }, spec.Id);
+            store.Event(Guid.NewGuid().ToString("N"), "ExternalEditAccepted", new { kind = "unconfirmed-tool", key = spec.Id, operations = unconfirmed, policy = nameof(ExternalEditPolicy.Warn) }, spec.Id);
+        }
         foreach (var dependency in spec.Dependencies)
         {
             if (ExternalGate.Find(manifest, dependency) is { } external) { ExternalGate.Check(manifest, external); continue; }
@@ -150,8 +166,7 @@ public static class GraphSequence
         var result = await executor.ExecuteAsync(manifest, graphId, spec, ct, manifestPath is not null && manifest.Execution?.AutoApproveSplits == true);
         if (result.Split is { } proposal)
         {
-            if (Contract(manifest, spec) != contract)
-                throw new InvalidOperationException("Contrato da spec mudou antes da divisão: " + spec.Id);
+            contract = Sealed("Contrato da spec mudou antes da divisão: ");
             if (manifestPath is null || manifestHash is null) throw new InvalidOperationException("Divisão exige um manifesto persistente.");
             var checkpoint = new SplitPlanner.GraphSplit(proposal, manifestHash, contract, Outputs(), DateTimeOffset.UtcNow);
             SplitPlanner.ApplyGraph(manifestPath, manifest, spec, store, checkpoint, recovering: false);
@@ -161,12 +176,19 @@ public static class GraphSequence
         var addenda = await VerifyAddenda.RunAsync(store, manifest, spec.Id, addendumRunner ?? new DotnetAddendumRunner(), ct);
         if (addenda.Any(a => a.ExitCode != 0 || a.TimedOut))
             throw new InvalidOperationException("Adendo de verificação falhou: " + string.Join(", ", addenda.Where(a => a.ExitCode != 0 || a.TimedOut).Select(a => a.Id)));
-        if (Contract(manifest, spec) != contract)
-            throw new InvalidOperationException("Contrato, arquivo de autoridade ou entrada da spec foi alterado durante a execução: " + spec.Id);
+        contract = Sealed("Contrato, arquivo de autoridade ou entrada da spec foi alterado durante a execução: ");
         var handoff = result.State!["handoff"];
         store.Write(spec.Id, CompletionFile, new GraphCompletion(spec.Id, graphId, contract, handoff, AddendaHash(store, spec.Id), Outputs(), DateTimeOffset.UtcNow));
         store.Event(Guid.NewGuid().ToString("N"), "GraphSpecCompleted", new { spec = spec.Id, graph = graphId }, spec.Id);
         return result;
+
+        string Sealed(string message)
+        {
+            var current = Contract(manifest, spec);
+            if (current != contract && !ExternalEdits.Accept(manifest, store, "contract", spec.Id, contract, current, spec.Id))
+                throw new InvalidOperationException(message + spec.Id);
+            return current;
+        }
 
         Dictionary<string, string?> Outputs()
         {
@@ -177,7 +199,7 @@ public static class GraphSequence
 
     private static void ValidateOutputs(Manifest manifest, Store store)
     {
-        var latest = new Dictionary<string, string?>(StringComparer.Ordinal);
+        var latest = new Dictionary<string, (string? Hash, string SpecId)>(StringComparer.Ordinal);
         var completions = manifest.Specs.Select(s => store.Read<GraphCompletion>(s.Id, CompletionFile)).OfType<GraphCompletion>()
             .Select(c => (c.SpecId, c.At, c.Outputs));
         var splits = manifest.Specs.Select(s => store.Read<SplitPlanner.GraphSplit>(s.Id, SplitPlanner.GraphCheckpoint)).OfType<SplitPlanner.GraphSplit>()
@@ -185,13 +207,14 @@ public static class GraphSequence
         foreach (var proof in completions.Concat(splits).OrderBy(p => p.At))
         {
             if (proof.Outputs is null) throw new InvalidDataException("Conclusão de grafo sem hashes de saída: " + proof.SpecId);
-            foreach (var output in proof.Outputs) latest[output.Key] = output.Value;
+            foreach (var output in proof.Outputs) latest[output.Key] = (output.Value, proof.SpecId);
         }
-        foreach (var (relative, expected) in latest)
+        foreach (var (relative, (expected, owner)) in latest)
         {
             var path = Paths.Inside(manifest.Workspace, relative);
             var actual = File.Exists(path) ? Identity.FileHash(path) : null;
-            if (actual != expected) throw new InvalidOperationException("Saída de grafo alterada após a conclusão: " + relative);
+            if (actual != expected && !ExternalEdits.Accept(manifest, store, "output", relative, expected, actual, owner))
+                throw new InvalidOperationException("Saída de grafo alterada após a conclusão: " + relative);
         }
     }
 

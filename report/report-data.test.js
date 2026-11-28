@@ -1,7 +1,7 @@
 "use strict";
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { DirectoryReader, ReportSource, ServerReportSource, parseLines, summarizeSession, summarizeGraph, extractProgress, directoryFromFiles } = require("./report-data.js");
+const { DirectoryReader, ReportSource, ServerReportSource, parseLines, summarizeSession, summarizeGraph, graphAgents, extractProgress, directoryFromFiles } = require("./report-data.js");
 
 function directoryFixture(name = "project") {
   const files = new Map(), directories = new Set([""]), reads = new Map();
@@ -46,6 +46,54 @@ test("reads gate events, tails, heartbeat and progress directly", async () => {
 });
 test("summarizes graph visits, edges, FanOut/FanIn and MiddlewareRejected", () => {
   const graph = summarizeGraph([{ specId:"S", kind:"NodeEntered", data:{ graph:"g", node:"fan", visit:2, nodePath:"root" } }, { specId:"S", kind:"NodeCompleted", data:{ graph:"g", node:"fan", nodePath:"root", result:{ type:"FanOut", branchResults:[{ branchId:"a", result:{ terminalNode:"done", visitedNodes:["x"], nodeResults:[{ verdict:"Pass" }] } }] } } }, { specId:"S", kind:"EdgeTaken", data:{ graph:"g", nodePath:"root", from:"fan", to:"join" } }, { specId:"S", kind:"MiddlewareRejected", data:{ graph:"g", nodePath:"root", node:"join", phase:"before", stopReason:"InsufficientCredits" } }])[0]; assert.equal(graph.nodes[0].visits, 2); assert.equal(graph.transitions[0].count, 1); assert.equal(graph.nodes[0].branches[0].branchId, "a"); assert.equal(graph.rejections[0].stopReason, "InsufficientCredits");
+});
+test("derives Graph mode phases from journal, trace run state and completion proofs", async () => {
+  const f = directoryFixture(), entered = (spec, run, node, at) => ({ executionId:run, specId:spec, kind:"NodeEntered", at, data:{ graph:"g", node, visit:1, nodePath:"g", depth:0 } });
+  f.set(".spec-engine/journal.jsonl", jsonl([
+    entered("RUN", "old", "architect", "2026-11-28T16:32:25.3812689+00:00"),
+    { executionId:"old", specId:"RUN", kind:"MiddlewareRejected", at:"2026-11-28T16:38:05Z", data:{ graph:"g", node:"implement", nodePath:"g", phase:"before", error:"Arvore suja" } },
+    entered("RUN", "new", "implement", "2026-11-28T16:52:21Z"),
+    { executionId:"new", specId:"RUN", kind:"MiddlewareRejected", at:"2026-11-28T16:52:40Z", data:{ graph:"g", node:"implement", nodePath:"g", phase:"tool", error:"missing file" } },
+    entered("FAIL", "fail", "implement", "2026-11-28T16:00:00Z"),
+    entered("DONE", "done", "verify", "2026-11-28T15:00:00Z"),
+    entered("PARENT", "parent", "analyze", "2026-11-28T14:00:00Z")]));
+  f.set(".spec-engine/traces/obj/old/run.json", { runId:"old", state:"Falhou" });
+  f.set(".spec-engine/traces/obj/fail/run.json", { runId:"fail", state:"Falhou", finishedAt:"2026-11-28T16:05:00Z" });
+  for (const id of ["RUN", "FAIL", "DONE", "PARENT", "PENDING"]) f.set(`.spec-engine/specs/${id}/credits.jsonl`, "");
+  f.set(".spec-engine/specs/DONE/graph-completion.json", { specId:"DONE", graphId:"g", at:"2026-11-28T15:10:00Z" });
+  f.set(".spec-engine/specs/PARENT/graph-split.json", { proposal:{ parent:"PARENT", subspecs:[{ id:"PARENT-A" }] }, at:"2026-11-28T14:05:00Z" });
+  const data = await new ReportSource(f.root).read(), phase = id => data.specs.find(spec => spec.id === id).state;
+  assert.deepEqual([phase("RUN").phase, phase("RUN").attempts, phase("RUN").node], ["Running", 2, "implement"]);
+  assert.match(phase("FAIL").message, /falhou no nó implement/); assert.equal(phase("FAIL").phase, "Blocked");
+  assert.equal(phase("DONE").phase, "Done"); assert.equal(phase("PARENT").phase, "AwaitingSubspecs"); assert.equal(phase("PENDING"), null);
+  assert.equal(data.graphs.find(graph => graph.specId === "RUN").terminal, null); assert.equal(data.graphs.find(graph => graph.specId === "FAIL").terminal.node, "Falhou");
+});
+test("rebuilds Graph agent executions from legacy and enriched journal events", () => {
+  const ev = (executionId, kind, at, data) => ({ executionId, specId:"S", kind, at, data:{ graph:"g", nodePath:"", ...data } });
+  const journal = [
+    ev("r1", "NodeEntered", "2026-11-28T13:00:00-03:00", { node:"architect", visit:1 }),
+    ev("r1", "ToolIntent", "2026-11-28T13:01:00-03:00", { role:"Architect", callId:"c1" }),
+    ev("r1", "NodeCompleted", "2026-11-28T13:05:00-03:00", { node:"architect", verdict:"Pass", result:{ type:"Agent" }, input:{ coveredCriteria:"[\r\n \"A1\"\r\n]", summary:"plano" } }),
+    ev("r1", "NodeEntered", "2026-11-28T13:05:01-03:00", { node:"gate", visit:1 }),
+    ev("r1", "NodeCompleted", "2026-11-28T13:06:00-03:00", { node:"gate", verdict:"Pass", result:{ type:"Gate" } }),
+    ev("r1", "NodeEntered", "2026-11-28T13:06:01-03:00", { node:"architect", visit:2 }),
+    ev("r1", "MiddlewareRejected", "2026-11-28T13:06:01-03:00", { node:"architect", phase:"before", error:"Arvore suja" }),
+    ev("r2", "NodeEntered", "2026-11-28T14:00:00-03:00", { node:"implement", visit:1, type:"Agent", role:"Implementer" }),
+    ev("r2", "AgentInvoked", "2026-11-28T14:00:01-03:00", { node:"implement", agentId:"A2", role:"Implementer", model:"m2", maxAiCredits:20 }),
+    ev("r2", "NodeCompleted", "2026-11-28T14:10:00-03:00", { node:"implement", verdict:"Pass", result:{ type:"Agent" } }),
+    ev("r2", "NodeEntered", "2026-11-28T14:10:01-03:00", { node:"repair", visit:1, type:"Agent", role:"Implementer" }),
+    ev("r2", "MiddlewareRejected", "2026-11-28T14:10:02-03:00", { node:"repair", phase:"before", error:"Arvore suja" }),
+    ev("r2", "NodeEntered", "2026-11-28T14:11:00-03:00", { node:"review", visit:2, type:"Agent", role:"Reviewer" }),
+  ];
+  const credits = [{ executionId:"random", role:"Architect", model:"m1", charged:10, at:"2026-11-28T16:04:59.95+00:00" }, { executionId:"A2", role:"Implementer", model:"m2", charged:7, at:"2026-11-28T18:00:00+00:00" }];
+  const agents = graphAgents("S", journal, credits, new Map()), byNode = Object.fromEntries(agents.filter(agent => agent.visit === 1 || agent.node === "review").map(agent => [agent.node, agent]));
+  assert.deepEqual(agents.map(agent => agent.executionId), ["r1:architect#1", "r1:architect#2", "r2:implement#1", "r2:repair#1", "r2:review#2"]);
+  assert.deepEqual([agents[1].role, agents[1].verdict, agents[1].credit], ["Architect", "Bloqueado antes de iniciar", undefined]);
+  assert.deepEqual([byNode.architect.role, byNode.architect.model, byNode.architect.credit.charged, byNode.architect.callIds, byNode.architect.coveredCriteria, byNode.architect.attempt, byNode.architect.finished], ["Architect", "m1", 10, ["c1"], ["A1"], 1, true]);
+  assert.deepEqual([byNode.implement.credit.executionId, byNode.implement.maxAiCredits, byNode.implement.attempt], ["A2", 20, 2]);
+  assert.deepEqual([byNode.repair.verdict, byNode.repair.error, byNode.repair.credit], ["Bloqueado antes de iniciar", "Arvore suja", undefined]);
+  assert.deepEqual([byNode.review.executionId, byNode.review.end, byNode.review.finished], ["r2:review#2", null, false]);
+  assert.equal(graphAgents("S", journal, credits, new Map([["r2", {}]])).find(agent => agent.node === "review").finished, true);
 });
 test("extracts progress and HarnessArchive Pareto frontier", async () => {
   assert.equal(extractProgress("x\n[PROGRESSO] 7/9", { phase:"gate" }).done, 7); const f = projectFixture(); const metricsA = { passRate:0.8, creditsSpent:10, totalRetries:1, wallSeconds:10, gateFailures:0 }, metricsB = { passRate:0.9, creditsSpent:5, totalRetries:0, wallSeconds:5, gateFailures:0 }; f.set(".spec-engine/harness-archive/snapshots/aaa.json", { harnessHash:"aaa", metrics:metricsA, createdAt:"1" }); f.set(".spec-engine/harness-archive/snapshots/bbb.json", { harnessHash:"bbb", metrics:metricsB, createdAt:"2" }); const data = await new ReportSource(f.root).read(); assert.equal(data.harness.snapshots.length, 2); assert.deepEqual(data.harness.frontier.map(x => x.harnessHash), ["bbb"]);

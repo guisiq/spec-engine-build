@@ -21,7 +21,7 @@ public sealed partial class ReportFiles(string workspace, string? sessions) : IR
    foreach (var spec in Directories(Path.Combine(workspace, ".spec-engine", "specs")))
    {
     var statePath = Path.GetRelativePath(workspace, Path.Combine(spec, "state.json")); project.Add(await Read(workspace, statePath, cancellationToken) ?? new(statePath.Replace('\\', '/'), "null", 0));
-    foreach (var name in new[] { "credits.jsonl", "progress.jsonl", "split-proposal.json", "authority-amendments.jsonl", "pending-approvals.jsonl", "commits.json" }) await Add(workspace, Path.GetRelativePath(workspace, Path.Combine(spec, name)), project, cancellationToken);
+    foreach (var name in new[] { "credits.jsonl", "progress.jsonl", "split-proposal.json", "authority-amendments.jsonl", "pending-approvals.jsonl", "commits.json", "graph-completion.json", "graph-split.json" }) await Add(workspace, Path.GetRelativePath(workspace, Path.Combine(spec, name)), project, cancellationToken);
     foreach (var run in Directories(Path.Combine(spec, "runs"))) { executions.Add(Path.GetFileName(run)); foreach (var name in new[] { "envelope.json", "verification.json", "result.json" }) await Add(workspace, Path.GetRelativePath(workspace, Path.Combine(run, name)), project, cancellationToken); }
    }
    foreach (var research in Directories(Path.Combine(workspace, "research")))

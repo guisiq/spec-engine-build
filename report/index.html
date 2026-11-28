@@ -20,7 +20,7 @@
   td.num, th.num { text-align:right; font-variant-numeric:tabular-nums; }
   td.wrap { white-space:normal; min-width:320px; max-width:520px; word-break:break-word; }
   tr.click { cursor:pointer; } tr.click:hover, tr.sel { background:#1b2a4a; }
-  .muted { color:var(--mut); } .ok { color:var(--ok); } .bad { color:var(--bad); } .warn { color:var(--warn); }
+  .muted { color:var(--mut); } .ok { color:var(--ok); } .bad { color:var(--bad); } .warn { color:var(--warn); } .run { color:var(--acc); }
   .pill { display:inline-block; padding:0 6px; border-radius:9px; font-size:11px; border:1px solid var(--line); }
   select, input, button { background:#0b1222; color:var(--fg); border:1px solid var(--line); border-radius:6px; padding:4px 8px; font:inherit; }
   .bar { position:relative; height:22px; background:var(--think); border-radius:4px; overflow:hidden; margin:6px 0 2px; }
@@ -319,16 +319,24 @@ function renderReport(D) {
 // ---------- modelo ----------
 const specs = new Map(D.specs.map(s => [s.id, s]));
 const agents = new Map();      // executionId -> agente
+const callOwner = new Map();   // callId -> agente do modo Graph (o journal usa o runId do grafo para todos os nós)
 for (const s of D.specs) {
   const credits = new Map(s.credits.map(c => [c.executionId, c]));
   for (const e of s.envelopes) {
     agents.set(e.executionId, { id:e.executionId, spec:s.id, role:e.role, model:e.model, attempt:e.attempt, start:t(e.at),
       limit:e.maxAiCredits, end:NaN, verdict:null, credit:credits.get(e.executionId), calls:[], callMap:new Map(), lastEvent:t(e.at) });
   }
+  for (const g of s.graphAgents ?? []) {
+    const a = { id:g.executionId, spec:s.id, role:g.role ?? "?", model:g.model ?? g.credit?.model ?? "—", attempt:g.attempt, start:t(g.at), limit:g.maxAiCredits,
+      end:g.end ? t(g.end) : NaN, verdict:g.verdict, covered:g.coveredCriteria, credit:g.credit, calls:[], callMap:new Map(), lastEvent:t(g.end ?? g.at),
+      graph:{ runId:g.runId, id:g.graph, node:g.node, where:`${g.nodePath && g.nodePath !== g.graph ? g.nodePath + "/" : ""}${g.node}`, visit:g.visit, finished:g.finished, error:g.error, summary:g.summary } };
+    agents.set(a.id, a);
+    for (const id of g.callIds) callOwner.set(id, a);
+  }
 }
 const transitions = [];
 for (const ev of D.journal) {
-  const a = agents.get(ev.executionId); const at = t(ev.at);
+  const a = agents.get(ev.executionId) ?? callOwner.get(ev.data?.callId); const at = t(ev.at);
   if (ev.kind === "StateTransition") transitions.push({ spec:ev.specId, at, ...ev.data });
   if (!a) continue;
   a.lastEvent = Math.max(a.lastEvent, at);
@@ -349,7 +357,9 @@ for (const a of agents.values()) for (const c of a.calls) if (c.effect) effectOf
 const effectFor = (tool, inner, args) => inner ? (effectOf.get(inner) ?? (/write/.test(inner) ? "Write" : "Read"))
   : isExecutionTool({ tool, name:tool, args }) ? "Compute" : tool === "engine_submit" ? "Submit" : /^web_/.test(tool) ? "Web" : "Meta";
 for (const s of (D.sessions || [])) {
-  const a = agents.get(s.info.executionId); if (!a) continue;
+  const sessionStart = t(s.info.start);
+  const a = agents.get(s.info.executionId) ?? [...agents.values()].find(x => x.graph?.runId === s.info.executionId && sessionStart >= x.start - 2000 && (!Number.isFinite(x.end) || sessionStart <= x.end));
+  if (!a) continue;
   a.session = s; a.journalCalls = a.calls;
   a.calls = s.tools.map(x => {
     const inner = x.name.startsWith("engine_call:") ? x.name.slice(12) : null;
@@ -368,7 +378,7 @@ for (const a of agents.values()) {
   const st = specs.get(a.spec)?.state;
   if (!Number.isFinite(a.end)) {
     const latest = [...agents.values()].filter(x => x.spec === a.spec).reduce((m, x) => Math.max(m, x.start), 0) === a.start;
-    a.running = latest && st && !["Done", "Blocked"].includes(st.phase);
+    a.running = a.graph ? !a.graph.finished : latest && st && !["Done", "Blocked"].includes(st.phase);
     a.end = a.running ? Math.max(now, a.lastEvent) : a.lastEvent;
     a.verdict = a.running ? "em execução" : "sem resultado";
   }
@@ -462,8 +472,8 @@ function table(el, cols, rows, onClick) {
   el.querySelectorAll("th").forEach(th => th.onclick = () => { const k = th.dataset.k; sessionStorage.setItem(key, k + "|" + (sc === k && sd !== "d" ? "d" : "a")); render(); });
   if (onClick) el.querySelectorAll("tbody tr").forEach(tr => tr.onclick = () => onClick(rows[+tr.dataset.i]));
 }
-const phaseCls = p => p === "Done" ? "ok" : p === "Blocked" ? "bad" : "warn";
-const verdictCls = v => v === "Pass" ? "ok" : v === "Blocked" || v === "sem resultado" ? "bad" : "warn";
+const phaseCls = p => p === "Done" ? "ok" : p === "Blocked" ? "bad" : p === "Running" ? "run" : "warn";
+const verdictCls = v => v === "Pass" ? "ok" : v === "Blocked" || v === "Fail" || v === "sem resultado" || /^(Bloqueado|Rejeitado)/.test(v ?? "") ? "bad" : v === "em execução" ? "run" : "warn";
 
 // ---------- visão de conversa (estilo chat do VS Code) ----------
 let view = localStorage.getItem("specReportView") || "conv";
@@ -702,7 +712,7 @@ function render() {
     { k:"st", h:"Início", v:a => a.start, f:a => hm(a.start) },
     ...(spec ? [] : [{ k:"sp", h:"Spec", v:a => a.spec }]),
     { k:"tn", h:"Tent.", num:true, v:a => a.attempt },
-    { k:"ro", h:"Papel", v:a => a.role },
+    { k:"ro", h:"Papel", v:a => a.role, f:a => `${esc(a.role)}${a.graph ? ` <span class="muted">· ${esc(a.graph.where)} #${esc(a.graph.visit)}</span>` : ""}` },
     { k:"mo", h:"Modelo", v:a => a.model },
     { k:"ve", h:"Veredito", v:a => a.verdict, f:a => `<span class="${verdictCls(a.verdict)}">${esc(a.verdict)}</span>` },
     { k:"du", h:"Duração", num:true, v:a => a.duration, f:a => `${dur(a.duration)} <span class="hbar" style="width:${Math.round(60 * a.duration / maxDur)}px"></span>` },
@@ -732,6 +742,9 @@ function render() {
     det.innerHTML = `<h2>${esc(a.role)} · tentativa ${esc(a.attempt)} · ${esc(a.spec)} <span class="muted">${esc(a.id)}</span></h2>
       <div>${hm(a.start)} → ${hm(a.end)} · ${dur(a.duration)} · ${a.calls.length} chamadas · ferramentas ${dur(a.toolMs)} · LLM ${dur(a.llmMs)} (${a.llm.length} req., ${num(a.tokIn)} tokens in / ${num(a.tokOut)} out) · veredito <b class="${verdictCls(a.verdict)}">${esc(a.verdict)}</b>
       ${a.covered ? ` · critérios cobertos: ${esc(a.covered.join(", ") || "nenhum")}` : ""}</div>
+      ${a.graph ? `<div class="muted">Grafo <b>${esc(a.graph.id)}</b> · execução <code>${esc(a.graph.runId)}</code> · nó <b>${esc(a.graph.where)}</b> visita ${esc(a.graph.visit)}${a.limit != null ? ` · limite ${esc(a.limit)} créditos` : ""}</div>` : ""}
+      ${a.graph?.error ? `<div class="bad">${esc(a.graph.error)}</div>` : ""}
+      ${a.graph?.summary ? `<div class="muted">${esc(a.graph.summary)}</div>` : ""}
       ${ss ? `<div class="muted">Sessão Copilot <code>${esc(ss.info.sessionId)}</code> · ${esc(ss.info.model)} · CLI ${esc(ss.info.copilotVersion)} · limite ${esc(ss.info.maxAiCredits)} créditos</div>`
            : `<div class="warn">Sessão Copilot não encontrada — mostrando só as ferramentas da engine registradas no journal.</div>`}
       <div class="muted">${commandCalls.length} chamada(s) de script/terminal registrada(s)</div>

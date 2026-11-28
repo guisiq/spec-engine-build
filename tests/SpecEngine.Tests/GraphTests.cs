@@ -117,6 +117,34 @@ public sealed class GraphTests
         Assert.Equal(2, calls);
         var changed = manifest with { Graphs = [graph with { CreditBudget = 500 }] };
         Assert.Throws<InvalidOperationException>(() => GraphSequence.IsDone(changed, changed.Specs[0]));
+        var tolerant = changed with { Execution = changed.Execution! with { ExternalEdits = ExternalEditPolicy.Warn } };
+        Assert.True(GraphSequence.IsDone(tolerant, tolerant.Specs[0]));
+        Assert.True(GraphSequence.IsDone(tolerant, tolerant.Specs[0]));
+        Assert.Single(new Store(fixture.Root).Journal(), e => e.Kind == "ExternalEditAccepted" && e.Data.GetProperty("kind").GetString() == "contract");
+    }
+
+    [Fact]
+    public async Task GraphSequenceAcceptsAuthorityEditDuringRunOnlyWhenTolerated()
+    {
+        using var fixture = new Fixture();
+        var graph = ValidGraph();
+        var manifest = WithGraph(fixture, graph, Role("Implementer"), Role("Auditor")) with
+        {
+            Execution = new(ExecutionMode.Graph, graph.Id),
+            Middleware = [new("invariant-verifier")],
+        };
+        var runner = new CustomGraphRunner((_, _) =>
+        {
+            File.AppendAllText(Path.Combine(fixture.Root, "authority.md"), "\nedição humana");
+            return Task.FromResult(new AgentResult(Verdict.Pass, "ok", ["C1"], [], Handoff, Usage: new(1, "fake")));
+        });
+        var executor = new GraphExecutor(new FakeRunner((_, _) => throw new Exception()), new FakeVerifier(), runner);
+        var blocked = await Assert.ThrowsAsync<InvalidOperationException>(() => GraphSequence.RunAsync(manifest, manifest.Specs[0], executor, default));
+        Assert.Contains("alterado durante a execução", blocked.Message);
+        var tolerant = manifest with { Execution = manifest.Execution! with { ExternalEdits = ExternalEditPolicy.Warn } };
+        Assert.NotNull(await GraphSequence.RunAsync(tolerant, tolerant.Specs[0], executor, default));
+        Assert.True(GraphSequence.IsDone(tolerant, tolerant.Specs[0]));
+        Assert.Contains(new Store(fixture.Root).Journal(), e => e.Kind == "ExternalEditAccepted" && e.Data.GetProperty("kind").GetString() == "contract");
     }
 
     [Fact]
@@ -179,6 +207,13 @@ public sealed class GraphTests
         await GraphSequence.RunAsync(manifest, manifest.Specs[0], new GraphExecutor(runner, new FakeVerifier()), default);
         Assert.Equal("profile-model", models[0]);
         Assert.Equal(2, CreditLedger.Spent(new Store(fixture.Root), "001"));
+        var invoked = new Store(fixture.Root).Journal().Where(e => e.Kind == "AgentInvoked").Select(e => e.Data).ToArray();
+        var entered = new Store(fixture.Root).Journal().First(e => e.Kind == "NodeEntered").Data;
+        Assert.Equal(("Agent", "Implementer"), (entered.GetProperty("type").GetString(), entered.GetProperty("role").GetString()));
+        Assert.Equal(["Implementer", "Reviewer"], invoked.Select(d => d.GetProperty("role").GetString()));
+        Assert.Equal("profile-model", invoked[0].GetProperty("model").GetString());
+        Assert.Equal(20, invoked[0].GetProperty("maxAiCredits").GetDecimal());
+        Assert.Equal(invoked.Select(d => d.GetProperty("agentId").GetString()), new Store(fixture.Root).Lines<CreditRecord>("001", CreditLedger.File).Select(c => c.ExecutionId));
     }
 
     [Fact]
@@ -232,6 +267,9 @@ public sealed class GraphTests
         Assert.True(GraphSequence.IsDone(manifest, first));
         File.WriteAllText(path, "alterado");
         Assert.Throws<InvalidOperationException>(() => GraphSequence.IsDone(manifest, second));
+        var tolerant = manifest with { Execution = manifest.Execution! with { ExternalEdits = ExternalEditPolicy.Warn } };
+        Assert.True(GraphSequence.IsDone(tolerant, second));
+        Assert.Contains(new Store(fixture.Root).Journal(), e => e.Kind == "ExternalEditAccepted" && e.Data.GetProperty("kind").GetString() == "output");
     }
 
     [Fact]

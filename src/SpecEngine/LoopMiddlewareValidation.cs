@@ -129,6 +129,7 @@ public sealed class CleanWorktreePreCommitMiddleware(LoopMiddlewareDefinition de
  public async Task OnBeforeNodeAsync(LoopContext c, CancellationToken ct)
  {
   if (c.Node.Type != GraphNodeType.Agent || c.Role is not { Capabilities: var capabilities } || !capabilities.Contains(RoleCapability.Write)) return;
+  HashSet<string>? engineWrites = null;
   foreach (var target in definition.TargetPaths ?? c.Manifest.WritableRoots)
   {
    var full = Paths.Inside(c.Workspace, target); if (!Directory.Exists(full) && !File.Exists(full)) continue;
@@ -139,9 +140,16 @@ public sealed class CleanWorktreePreCommitMiddleware(LoopMiddlewareDefinition de
    var repository = await Processes.RunAsync(new("git-repository", "git", ["rev-parse", "--show-toplevel"], 30), directory, ct);
    if (repository.ExitCode != 0 || repository.TimedOut) throw new InvalidOperationException("Pre-checagem Git falhou para " + target);
    var repo = Path.GetFullPath(repository.Output.Trim()); var relative = Path.GetRelativePath(repo, full);
-   var result = await Processes.RunAsync(new("git-status", "git", ["status", "--porcelain=v1", "--untracked-files=all", "--", relative], 30), repo, ct);
+   var result = await Processes.RunAsync(new("git-status", "git", ["-c", "core.quotepath=true", "status", "--porcelain=v1", "--untracked-files=all", "--", relative], 30), repo, ct);
    if (result.ExitCode != 0 || result.TimedOut) throw new InvalidOperationException("Pre-checagem Git falhou para " + target);
-   if (result.Output.Trim().Length > 0) throw new InvalidOperationException("Arvore suja antes do no de escrita: " + target);
+   if (result.Output.Trim().Length == 0) continue;
+   engineWrites ??= ExternalEdits.EngineWrites(c.Store, c.Workspace);
+   var external = ExternalEdits.DirtyPaths(repo, result.Output).Where(path => !engineWrites.Contains(path))
+    .Select(path => Path.GetRelativePath(c.Workspace, path).Replace('\\', '/')).Distinct(StringComparer.Ordinal).ToArray();
+   if (external.Length == 0) continue;
+   if (!ExternalEdits.Tolerated(c.Manifest))
+    throw new InvalidOperationException("Arvore suja antes do no de escrita: " + target + " (alteracoes externas: " + string.Join(", ", external.Take(5)) + (external.Length > 5 ? ", ..." : "") + ")");
+   c.Store.Event(c.RunId, "ExternalEditDetected", new { source = Name, node = c.Node.Id, target, total = external.Length, files = external.Take(50).ToArray() }, c.Spec.Id);
   }
  }
  public async Task ReconcileAsync(Manifest manifest, SpecDefinition spec, Store store, string executionId, CancellationToken ct)

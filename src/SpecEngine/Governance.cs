@@ -249,7 +249,10 @@ public static partial class SplitPlanner
     internal static void ApplyGraph(string path, Manifest manifest, SpecDefinition parent, Store store, GraphSplit split, bool recovering)
     {
         using var writer = store.Lock();
-        if (manifest.Execution is not { Mode: ExecutionMode.Graph, AutoApproveSplits: true } || Identity.FileHash(path) != split.ManifestHash)
+        if (manifest.Execution is not { Mode: ExecutionMode.Graph, AutoApproveSplits: true })
+            throw new InvalidOperationException("Manifesto ou política de divisão mudou durante a execução: " + parent.Id);
+        var manifestHash = Identity.FileHash(path);
+        if (manifestHash != split.ManifestHash && !ExternalEdits.Accept(manifest, store, "split-manifest", parent.Id, split.ManifestHash, manifestHash, parent.Id))
             throw new InvalidOperationException("Manifesto ou política de divisão mudou durante a execução: " + parent.Id);
         if (manifest.Specs.Any(s => s.Parent == parent.Id)) throw new InvalidDataException("A spec já foi dividida: " + parent.Id);
         var raw = Json.Decode<Manifest>(File.ReadAllText(path));

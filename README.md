@@ -240,6 +240,27 @@ pai, divisão de uma filha, nem propostas de ramos paralelos ou de `run-objectiv
 Esse comando executa um objetivo independentemente e não registra conclusões
 para a sequência. Em `Standard`, a divisão continua pendente até `approve-split`.
 
+#### Edições externas
+
+O `clean-worktree` sempre ignora arquivos cujo conteúdo atual é igual à última
+escrita `files.write` do próprio motor registrada no journal; isso vale também
+com `autoCommit: false`. As demais alterações seguem `execution.externalEdits`:
+
+- `Block` (padrão): a árvore suja, o contrato ou as saídas alterados depois da
+  conclusão, o manifesto alterado antes de uma divisão e as escritas não
+  confirmadas interrompem a execução, como antes.
+- `Warn` (apenas no modo Graph): essas situações são registradas e a execução
+  segue. O `clean-worktree` emite `ExternalEditDetected` com os arquivos; as
+  demais travas emitem `ExternalEditAccepted` (`contract`, `output`,
+  `split-contract`, `split-manifest`, `unconfirmed-tool`) uma vez por valor e
+  guardam o aceite em `.spec-engine/accepted-external-edits.json`. A conclusão
+  passa a registrar o contrato atual. Specs já concluídas **não** são
+  reexecutadas automaticamente quando o contrato muda; use `--from` para isso.
+
+`execution` não entra no contrato; trocar a política não invalida conclusões.
+Divergências de spec, grafo ou `verifyAddenda`, e políticas de divisão
+inválidas, continuam bloqueando em qualquer modo.
+
 - Decisões listadas em `approvalRequiredFor` (padrão: `ScaleUp`) pausam o
   loop até `loop-approve`.
 - `Stop` encerra o loop.

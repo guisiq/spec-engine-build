@@ -57,6 +57,25 @@ public sealed class MiddlewareRepairTests
   Assert.Equal(LoopOutcome.InsufficientCredits, dirty.Outcome);
  }
 
+ [Fact] public async Task PrecheckIgnoresEngineWritesAndWarnsOnExternalEdits()
+ {
+  using var f = new Fixture(); var graph = DefaultGraph.Definition("check");
+  Directory.CreateDirectory(Path.Combine(f.Root, "repo", "src")); var tracked = Path.Combine(f.Root, "repo", "src", "tracked.txt"); File.WriteAllText(tracked, "base");
+  await Git(f.Root, "init"); await Git(f.Root, "config", "user.email", "spec@example.test"); await Git(f.Root, "config", "user.name", "Spec Tests");
+  await Git(f.Root, "add", "repo/src/tracked.txt"); await Git(f.Root, "commit", "-m", "base");
+  var middleware = new CleanWorktreePreCommitMiddleware(new("clean-worktree", TargetPaths: ["repo/src"])); var context = Context(f, graph, graph.Nodes[0]);
+  context.Store.Event("previous", "ToolIntent", new { callId = "w1", name = "files.write", target = "repo/src/ação.txt", arguments = new { path = "repo/src/ação.txt", content = "engine" } }, context.Spec.Id);
+  File.WriteAllText(Path.Combine(f.Root, "repo", "src", "ação.txt"), "engine");
+  await middleware.OnBeforeNodeAsync(context, default);
+  File.WriteAllText(tracked, "external");
+  var blocked = await Assert.ThrowsAsync<InvalidOperationException>(() => middleware.OnBeforeNodeAsync(context, default));
+  Assert.Contains("repo/src/tracked.txt", blocked.Message); Assert.DoesNotContain("ação", blocked.Message);
+  var tolerant = new LoopContext { Manifest = context.Manifest with { Execution = new(ExecutionMode.Graph, graph.Id, ExternalEdits: ExternalEditPolicy.Warn) }, Graph = graph, Node = graph.Nodes[0], Spec = context.Spec, Store = context.Store, RunId = "run", Workspace = f.Root, RemainingCredits = 30, Role = Writer };
+  await middleware.OnBeforeNodeAsync(tolerant, default);
+  var detected = Assert.Single(context.Store.Journal(), e => e.Kind == "ExternalEditDetected");
+  Assert.Equal("repo/src/tracked.txt", Assert.Single(detected.Data.GetProperty("files").EnumerateArray()).GetString());
+ }
+
  [Fact] public async Task CooperativeDeadlineLogsHeartbeatAndReconcileRunsWithoutAutoCommit()
  {
   using var f = new Fixture(); var graph = DefaultGraph.Definition("check"); var context = Context(f, graph, graph.Nodes[0]);
