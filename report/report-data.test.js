@@ -105,11 +105,80 @@ test("session summary preserves terminal commands, LLM usage, turns and shutdown
   const events = [{ type:"assistant.turn_start", timestamp:"start", data:{ turnId:1 } }, { type:"tool.execution_start", timestamp:"start", data:{ toolName:"powershell", toolCallId:"tool", arguments:{ command:"dotnet test" } } }, { type:"assistant.message", timestamp:"message", data:{ content:"done", apiCallId:"api", reasoningText:"summary", toolRequests:[{ name:"powershell" }] } }, { type:"session.usage_record", timestamp:"usage", data:{ usage:{ apiCallId:"api", duration:2000, inputTokens:50, outputTokens:10 } } }, { type:"assistant.turn_end", timestamp:"end", data:{ turnId:1 } }, { type:"session.shutdown", timestamp:"end", data:{ accountingSnapshot:{ totalApiDurationMs:2000 } } }]; const summary = summarizeSession(events, "session", "exec"); assert.equal(summary.tools[0].body, "dotnet test"); assert.equal(summary.llm[0].thought, "summary"); assert.equal(summary.turns[0].end, "end"); assert.equal(summary.info.end, "end");
 });
 
-function reportPage(picker) {
+test("formats double-encoded and truncated tool results without changing literal backslash-n", () => {
+  const tree = "src/\n  A.cs\n  literal\\n.txt\n" + "  other.cs\n".repeat(500);
+  const listing = { path:"src", index:"git", truncated:false, tree };
+  const wrap = value => JSON.stringify(JSON.stringify(value));
+  const calls = [
+    { id:"list", args:{ path:"src" }, result:wrap(listing) },
+    { id:"read", args:{ path:"A.cs" }, result:wrap({ path:"A.cs", content:"primeira\r\nsegunda\\n literal\n" + "texto\n".repeat(1000) }) },
+    { id:"other", args:{ message:"um\ndois", literal:"\\n", long:"linha\n".repeat(1500) }, result:wrap({ details:[{ message:"um\ndois\\n literal" }] }) },
+    { id:"single", args:{}, result:JSON.stringify({ content:"simples\nlinha" }) },
+    { id:"plain", args:{}, result:"linha um\nlinha dois\\n literal" },
+  ];
+  const events = calls.flatMap(call => [
+    { type:"tool.execution_start", data:{ toolCallId:call.id, toolName:call.id, arguments:call.args } },
+    { type:"tool.execution_complete", data:{ toolCallId:call.id, success:true, result:{ content:call.result } } },
+  ]);
+  const [list, read, other, single, plain] = summarizeSession(events, "session", "exec").tools;
+  assert.ok(list.resultChars > 2500);
+  assert.ok(list.result.startsWith(calls[0].result.slice(0, 100)));
+  assert.match(list.resultPreview, /"index": "git"/);
+  assert.ok(list.resultPreview.includes("src/\n  A.cs\n  literal\\n.txt\n"));
+  assert.match(list.resultPreview, /\[\+\d+ chars\]$/);
+  assert.ok(read.resultPreview.startsWith("primeira\r\nsegunda\\n literal\n"));
+  assert.match(read.resultPreview, /\[\+\d+ chars\]$/);
+  assert.ok(other.resultPreview.includes("um\ndois\\\\n literal"));
+  assert.ok(other.argsPreview.includes("um\ndois"));
+  assert.ok(other.argsPreview.includes('"literal": "\\\\n"'));
+  assert.match(other.argsPreview, /\[\+\d+ chars\]$/);
+  assert.equal(single.resultPreview, "simples\nlinha");
+  assert.equal(plain.resultPreview, "linha um\nlinha dois\\n literal");
+});
+
+test("formats long error and session event previews before truncation", () => {
+  const events = [
+    { type:"tool.execution_start", data:{ toolCallId:"failed", toolName:"example", arguments:{} } },
+    { type:"tool.execution_complete", data:{ toolCallId:"failed", success:false, error:{ message:"falha\nlinha\\n literal\n" + "x".repeat(3000) } } },
+    { type:"session.error", data:{ message:"aviso\nlinha\\n literal\n" + "x".repeat(1000) } },
+  ];
+  const summary = summarizeSession(events, "session", "exec"), result = summary.tools[0], event = summary.other[0];
+  assert.ok(result.resultPreview.includes("falha\nlinha\\\\n literal\n"));
+  assert.match(result.resultPreview, /\[\+\d+ chars\]$/);
+  assert.match(result.result, /\[\+\d+ chars\]$/);
+  assert.ok(event.textPreview.includes("aviso\nlinha\\\\n literal\n"));
+  assert.match(event.textPreview, /\[\+\d+ chars\]$/);
+});
+
+function reportPage(picker, { view = "conv", agent = "" } = {}) {
   const fs = require("node:fs"), vm = require("node:vm"), path = require("node:path"), html = fs.readFileSync(path.join(__dirname, "index.html"), "utf8"), elements = new Map();
-  const element = selector => { if (!elements.has(selector)) elements.set(selector, { hidden:false, textContent:"", disabled:false, click() { this.clicks = (this.clicks ?? 0) + 1; } }); return elements.get(selector); };
-  const context = vm.createContext({ document:{ querySelector:element }, localStorage:{ getItem:() => null, setItem() {} }, console:{ error() {} }, setTimeout, clearTimeout, showDirectoryPicker:picker, SpecReportFiles:{}, URLSearchParams }); context.window = context; for (const match of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) vm.runInContext(match[1], context); return { context, element, run:code => vm.runInContext(code, context) };
+  const element = selector => { if (!elements.has(selector)) elements.set(selector, { id:selector.replace(/^#/, ""), hidden:false, textContent:"", disabled:false, setAttribute() {}, querySelectorAll() { return []; }, click() { this.clicks = (this.clicks ?? 0) + 1; } }); return elements.get(selector); };
+  const context = vm.createContext({ document:{ querySelector:element }, location:{ hash:agent ? `#agent=${agent}` : "" }, sessionStorage:{ getItem:() => null, setItem() {} }, localStorage:{ getItem:key => key === "specReportView" ? view : null, setItem() {} }, console:{ error() {} }, setTimeout, clearTimeout, showDirectoryPicker:picker, SpecReportFiles:{ ...require("./report-data.js") }, URLSearchParams }); context.window = context; for (const match of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) vm.runInContext(match[1], context); return { context, element, run:code => vm.runInContext(code, context) };
 }
+test("renders readable and escaped tool content in conversation, terminal and table", () => {
+  const at = "2026-11-28T13:00:00Z", end = "2026-11-28T13:00:01Z";
+  const events = [
+    { type:"session.start", timestamp:at, data:{} },
+    { type:"tool.execution_start", timestamp:at, data:{ toolCallId:"list", toolName:"engine_call", arguments:{ name:"files.list", arguments:JSON.stringify({ path:".", note:"argumento\n<script>arg</script>" }) } } },
+    { type:"tool.execution_complete", timestamp:end, data:{ toolCallId:"list", success:true, result:{ content:JSON.stringify(JSON.stringify({ path:".", tree:"./\n  <script>tree</script>\n  literal\\n.txt\n" + "  entry\n".repeat(500) })) } } },
+    { type:"tool.execution_start", timestamp:at, data:{ toolCallId:"cmd", toolName:"powershell", arguments:{ command:"echo first\necho second" } } },
+    { type:"tool.execution_complete", timestamp:end, data:{ toolCallId:"cmd", success:true, result:{ content:JSON.stringify(JSON.stringify({ content:"primeira\r\n<script>alert(1)</script>\n\\n literal\n" + "x".repeat(3000) })) } } },
+    { type:"session.error", timestamp:end, data:{ message:"aviso\n<script>warning</script>" } },
+  ];
+  const data = { specs:[{ id:"SPEC", state:{ phase:"Done" }, credits:[], verifications:[], envelopes:[{ executionId:"exec", role:"Tester", model:"m", attempt:1, at }] }], journal:[{ executionId:"exec", kind:"AgentCompleted", at:end, data:{ verdict:"Pass" } }], sessions:[summarizeSession(events, "session", "exec")] };
+  for (const view of ["conv", "commands", "table"]) {
+    const page = reportPage(null, { view, agent:"exec" }); page.context.data = data; page.run("renderReport(data)");
+    const html = page.element(view === "table" ? "#calls" : `#${view}`).innerHTML;
+    assert.ok(html.includes("primeira\r\n&lt;script&gt;alert(1)&lt;/script&gt;\n\\n literal\n"), view);
+    assert.ok(!html.includes("<script>alert(1)</script>"), view);
+    assert.ok(html.includes('tabindex="0" role="region" aria-label="Resultado da ferramenta"'), view);
+    if (view !== "commands") {
+      assert.ok(html.includes("./\n  &lt;script&gt;tree&lt;/script&gt;\n  literal\\n.txt\n"), view);
+      assert.ok(html.includes("argumento\n&lt;script&gt;arg&lt;/script&gt;"), view);
+      assert.ok(html.includes("aviso\n&lt;script&gt;warning&lt;/script&gt;"), view);
+    }
+  }
+});
 test("traditional selector opens file input and handles errors or cancellation", async () => {
   const page = reportPage(() => { throw new Error("native picker must not be used"); }); page.run('chooseDirectory("workspace")'); assert.equal(page.element("#workspaceFiles").clicks, 1); assert.match(page.element("#sourceStatus").textContent, /sem atualização automática/); page.element("#workspaceFiles").oncancel(); assert.match(page.element("#sourceStatus").textContent, /mantidos/); page.context.SpecReportFiles.directoryFromFiles = () => { throw new Error("invalid selection"); }; await page.run('loadFiles("workspace", [1])'); assert.match(page.element("#readError").textContent, /invalid selection/); await page.run('loadFiles("workspace", [])'); assert.match(page.element("#sourceStatus").textContent, /mantidos/);
 });
@@ -121,4 +190,16 @@ test("snapshot refresh requests a new selection and drag and drop uses a live ha
 });
 test("server source fetches current files with token and rejects HTTP failures", async () => {
   const project = projectFixture(); let calls = 0; const source = new ServerReportSource({ token:"secret" }, async (url, options) => { assert.equal(url, "/api/snapshot"); assert.equal(options.headers["X-Report-Token"], "secret"); calls++; return { ok:true, async json() { return { workspace:[...project.files].map(([path, value]) => ({ path, text:value.text, lastModified:value.modified })), sessions:[] }; } }; }); assert.equal((await source.read()).specs[0].id, "SPEC"); project.set(".spec-engine/journal.jsonl", jsonl([{ kind:"AgentCompleted" }])); assert.equal((await source.read()).journal[0].kind, "AgentCompleted"); assert.equal(calls, 2); await assert.rejects(new ServerReportSource({ token:"secret" }, async () => ({ ok:false, status:403 })).read(), /HTTP 403/);
+});
+
+test("formatToolResult decodes truncated SDK previews without touching shell paths", () => {
+  const { formatToolResult } = require("./report-data.js");
+  const inner = JSON.stringify({ path:"runs", tree:"runs/\n  cache/\n    a.dataset  [evidence, 1 KB]\n" }, null, 2).replace(/\n/g, "\r\n");
+  const preview = `Output too large to read at once (20.4 KB). Saved to: C:\\Users\\x\\out.txt\n\nPreview (first 500 chars):\n${JSON.stringify(inner).slice(0, 80)}`;
+  const shown = formatToolResult(preview);
+  assert.match(shown, /Saved to: C:\\Users\\x\\out\.txt/);
+  assert.match(shown, /"path": "runs",\n/);
+  assert.doesNotMatch(shown, /\\[nr]/);
+  const shell = "[EXECUTANDO] exp c8\r\nlog: D:\\repo\\runs\\new";
+  assert.equal(formatToolResult(shell), shell);
 });

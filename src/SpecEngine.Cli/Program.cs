@@ -1,3 +1,4 @@
+using System.Text.Json;
 using SpecEngine;
 using SpecEngine.Cli;
 
@@ -71,6 +72,35 @@ try
     {
         case "validate": Console.WriteLine("Manifesto válido. Nenhum agente executado."); return 0;
         case "probe-mcp": Console.WriteLine(Json.Encode(await CopilotRunner.ProbeMcpAsync(manifest, shutdown.Token))); return 0;
+        case "context" when args.Length == 3:
+        {
+            var spec = manifest.Specs.Single(s => s.Id == args[2]); var pack = ContextPack.Build(manifest, spec, new Store(manifest.Workspace), "context-preview");
+            Console.WriteLine(pack.Stable); Console.WriteLine(pack.Dynamic); Console.Error.WriteLine(Json.Encode(pack.Report)); return 0;
+        }
+        case "files" when args.Length is >= 3 and <= 5:
+        {
+            var options = args[3..];
+            if (options.Count(option => option == "--json") > 1 || options.Count(option => option != "--json") > 1) { Help(); return 2; }
+            var depth = options.FirstOrDefault(option => option != "--json");
+            var spec = manifest.Specs[0];
+            var json = RepoMap.List(manifest, spec, new Store(manifest.Workspace), args[2], depth is null ? 2 : int.Parse(depth, System.Globalization.CultureInfo.InvariantCulture), true, 32000);
+            if (options.Contains("--json")) Console.WriteLine(json);
+            else
+            {
+                using var document = JsonDocument.Parse(json);
+                foreach (var property in document.RootElement.EnumerateObject())
+                {
+                    if (property.NameEquals("tree")) Console.WriteLine("tree:\n" + property.Value.GetString());
+                    else if (property.NameEquals("outline"))
+                    {
+                        Console.WriteLine("outline:");
+                        foreach (var line in property.Value.EnumerateArray()) Console.WriteLine(line.GetString());
+                    }
+                    else Console.WriteLine($"{property.Name}: {(property.Value.ValueKind == JsonValueKind.Null ? "null" : property.Value.ToString())}");
+                }
+            }
+            return 0;
+        }
         case "loop-status":
             Console.WriteLine(Json.Encode(new { state = LoopPlanner.State(new Store(manifest.Workspace)), settings = manifest.Loop })); return 0;
         case "discard-split" when args.Length == 3: SplitPlanner.Discard(manifest, args[2]); Console.WriteLine("Proposta descartada."); return 0;
@@ -236,6 +266,9 @@ SpecEngine
   loop-approve <manifest.json>                   aplica a proposta pendente (decisões que exigem aprovação humana)
   loop-status <manifest.json>                    iteração atual, proposta aplicada/pendente
   probe-mcp <manifest.json>                      lista ferramentas MCP vistas pela sessão (sem prompt)
+  context <manifest.json> <spec-id>              mostra o pacote de contexto inicial e a passagem entre etapas (sem agente)
+  files <manifest.json> <path> [depth] [--json]  mostra o mapa enriquecido de files_list (sem agente)
+      por padrão exibe quebras de linha; --json preserva a saída JSON para automação
   --unlimited-attempts (run/run-all)             sem limite de tentativas; para só pelo creditBudget da spec
       equivale a "maxAttempts": 0 no manifesto (exige "creditBudget")
   --quiet (run/run-all)                          não exibe o status em tempo real (stderr)

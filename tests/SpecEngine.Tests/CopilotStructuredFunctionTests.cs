@@ -9,7 +9,7 @@ namespace SpecEngine.Tests;
 public sealed class CopilotStructuredFunctionTests
 {
  private static JsonElement J(object value)=>JsonSerializer.SerializeToElement(value);
- private static string AsString(object? value)=>value is JsonElement e?e.GetString()!:(string)value!;
+ private static string AsString(object? value)=>Assert.IsType<ToolResultAIContent>(value).Result.TextResultForLlm;
  private static AIFunctionDeclaration Function(IEnumerable<AIFunctionDeclaration> functions,string name)=>Assert.Single(functions,item=>item.Name==name);
  private static AgentRequest Request(Fixture fixture,Role role,string id)=>new(id,role,fixture.Manifest.Specs[0],"",fixture.Root);
  [Fact]
@@ -24,7 +24,7 @@ public sealed class CopilotStructuredFunctionTests
  public async Task ChamadasDiretasEncaminhamAoBrokerERespeitamPoliticas()
  {
   using var f=new Fixture();var middleware=new List<string>();var store=new Store(f.Root);var broker=new ToolBroker(f.Manifest,f.Manifest.Specs[0],Role.Implementer,store,"roundtrip-direto",new RuleDecisionEngine()){Middleware=(tool,args,ct,next)=>{middleware.Add(tool);return next();}};var capture=new CopilotSubmission(f.Manifest.Specs[0],Role.Implementer);var functions=CopilotAgentTools.Create(Request(f,Role.Implementer,"roundtrip-direto"),broker,capture,default);var content="linha 1\r\n\"aspas\" e barra \\\nUnicode: coração 日本語 😄\n"+JsonSerializer.Serialize(new{objeto=new object[]{1,"x"}});
-  await Invoke(Function(functions,"files_write"),("path",J("src/contrato-direto.txt")),("content",J(content)));Assert.Equal(content,File.ReadAllText(Path.Combine(f.Root,"src","contrato-direto.txt")));var described=AsString(await Invoke(Function(functions,"files_read"),("path",J("src/contrato-direto.txt"))));Assert.Equal(content,Json.Decode<JsonElement>(described).GetProperty("content").GetString());await Invoke(Function(functions,"orchestrator_describe"));var batch=AsString(await Invoke(Function(functions,"decision_batch"),("state",J("estado")),("questions",J(new[]{new{name="q1",kind="Binary",question="Aprovar?",options=new[]{"sim","não"}}}))));Assert.Single(Json.Decode<JsonElement>(batch).EnumerateArray());
+  await Invoke(Function(functions,"files_write"),("path",J("src/contrato-direto.txt")),("content",J(content)));Assert.Equal(content,File.ReadAllText(Path.Combine(f.Root,"src","contrato-direto.txt")));var described=AsString(await Invoke(Function(functions,"files_read"),("path",J("src/contrato-direto.txt")),("force",J(true))));Assert.Equal(content,Json.Decode<JsonElement>(described).GetProperty("content").GetString());await Invoke(Function(functions,"orchestrator_describe"));var batch=AsString(await Invoke(Function(functions,"decision_batch"),("state",J("estado")),("questions",J(new[]{new{name="q1",kind="Binary",question="Aprovar?",options=new[]{"sim","não"}}}))));Assert.Single(Json.Decode<JsonElement>(batch).EnumerateArray());
   Assert.Contains("files.write",middleware);Assert.Contains("files.read",middleware);Assert.Contains(store.Journal(),entry=>entry.Kind=="ToolCompleted"&&entry.Data.GetProperty("name").GetString()=="files.write");await Assert.ThrowsAnyAsync<Exception>(()=>Invoke(Function(functions,"files_read"),("path",J("../outside"))));await Assert.ThrowsAnyAsync<Exception>(()=>Invoke(Function(functions,"files_write"),("path",J("../outside")),("content",J("x"))));
  }
  [Fact]
@@ -55,6 +55,15 @@ public sealed class CopilotStructuredFunctionTests
   var visible=Assert.IsType<ToolResultAIContent>(await Invoke(CopilotAgentTools.VisibleFailures(Function(functions,"files_read")),("path",J("README.md"))));Assert.Equal("failure",visible.Result.ResultType);Assert.Contains("reservado ao envio",visible.Result.TextResultForLlm);
   var missing=Assert.Throws<InvalidDataException>(()=>capture.Complete(new(null,"fixture"),"Créditos medidos: 51 de 50."));Assert.Contains("Créditos medidos: 51 de 50.",missing.Message);
   await Invoke(Function(functions,"engine_submit"),("result",J(new{verdict="Repair",summary="parcial",coveredCriteria=Array.Empty<string>(),findings=new[]{new{id="F1",criterionId=f.Manifest.Specs[0].Criteria[0].Id,description="falta concluir",evidence="orçamento reservado"}},handoff="pendências registradas"})));Assert.True(capture.HasResult);Assert.Equal(Verdict.Repair,capture.Complete(new(1,"fixture")).Verdict);
+ }
+ [Fact]
+ public async Task FalhaDeIoChegaAoModeloEListagemVaziaUsaRaiz()
+ {
+  using var f=new Fixture();var broker=new ToolBroker(f.Manifest,f.Manifest.Specs[0],Role.Implementer,new Store(f.Root),"io-visivel");var functions=CopilotAgentTools.Create(Request(f,Role.Implementer,"io-visivel"),broker,new(f.Manifest.Specs[0],Role.Implementer),default);
+  var missing=Assert.IsType<ToolResultAIContent>(await Invoke(CopilotAgentTools.VisibleFailures(Function(functions,"files_read")),("path",J("src/inexistente.cs"))));Assert.Equal("failure",missing.Result.ResultType);Assert.Contains("Falha de files_read",missing.Result.TextResultForLlm);Assert.Contains("inexistente.cs",missing.Result.TextResultForLlm);
+  var dir=Assert.IsType<ToolResultAIContent>(await Invoke(CopilotAgentTools.VisibleFailures(Function(functions,"files_list")),("path",J("nao-existe"))));Assert.Equal("failure",dir.Result.ResultType);Assert.Contains("nao-existe",dir.Result.TextResultForLlm);
+  var root=Assert.IsType<ToolResultAIContent>(await Invoke(Function(functions,"files_list"),("path",J(""))));Assert.Contains("authority.md",root.Result.TextResultForLlm);
+  var omitted=Assert.IsType<ToolResultAIContent>(await Invoke(Function(functions,"files_list")));Assert.Equal(root.Result.TextResultForLlm,omitted.Result.TextResultForLlm);
  }
  [Fact]
  public void GuardaDeEnvioReservaUmaVezERecuperacaoElevaLimite()

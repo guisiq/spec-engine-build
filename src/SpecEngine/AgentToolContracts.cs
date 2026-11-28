@@ -20,7 +20,7 @@ public static partial class AgentToolContracts
  public static object DescribeStructuredTool(this ToolBroker broker,string name){var d=broker.Descriptor(name);return new{name=d.Name,externalName=ExternalName(d.Name),d.Args,argumentsSchema=Contract(d.Name).Schema,effect=d.Effect.ToString().ToLowerInvariant(),d.Description,d.Version};}
  public static void Validate(JsonElement value,JsonObject schema,string path)
  {
-  var type=schema["type"]!.GetValue<string>();var valid=type switch{"object"=>value.ValueKind==JsonValueKind.Object,"array"=>value.ValueKind==JsonValueKind.Array,"string"=>value.ValueKind==JsonValueKind.String,"integer"=>value.ValueKind==JsonValueKind.Number&&value.TryGetInt64(out _),_=>false};if(!valid)throw new InvalidDataException(path+" deve ser do tipo "+type+".");
+  var type=schema["type"]!.GetValue<string>();var valid=type switch{"object"=>value.ValueKind==JsonValueKind.Object,"array"=>value.ValueKind==JsonValueKind.Array,"string"=>value.ValueKind==JsonValueKind.String,"integer"=>value.ValueKind==JsonValueKind.Number&&value.TryGetInt64(out _),"boolean"=>value.ValueKind is JsonValueKind.True or JsonValueKind.False,_=>false};if(!valid)throw new InvalidDataException(path+" deve ser do tipo "+type+".");
   if(schema["enum"] is JsonArray en&&en.All(x=>x?.ToString()!=value.ToString()))throw new InvalidDataException(path+" fora do conjunto permitido.");
   if(type=="string"&&value.GetString()!.Length<(schema["minLength"]?.GetValue<int>()??0))throw new InvalidDataException(path+" não pode ser vazio.");
   if(type=="integer"){var n=value.GetInt64();if(n<(schema["minimum"]?.GetValue<int>()??int.MinValue))throw new InvalidDataException(path+" abaixo do mínimo.");if(n>(schema["maximum"]?.GetValue<int>()??int.MaxValue))throw new InvalidDataException(path+" acima do máximo.");}
@@ -33,8 +33,8 @@ public static partial class AgentToolContracts
   var schemas=BuildSchemas();
   (string Name,string External,string Args,ToolEffect Effect,string Description)[] metadata=
   [
-   ("files.list","files_list","{path: relative directory}",ToolEffect.Read,"Lista entradas visiveis de um diretorio do workspace."),
-   ("files.read","files_read","{path: relative file, offset?: character offset, limit?: max 32000}",ToolEffect.Read,"Le trecho de arquivo com hash do conteudo."),
+   ("files.list","files_list","{path?: relative directory or file (empty or omitted = workspace root), depth?: 1..6 (default 2), outline?: bool (default true), maxChars?: 2000..32000}",ToolEffect.Read,"Mapa do workspace: arvore com papel [contract|code|doc|data|evidence] e tamanho de cada arquivo, mais esqueleto (assinaturas + primeira frase do XML summary em C#, titulos em Markdown, chaves em JSON) dentro do orcamento. Em um arquivo, retorna o esqueleto dele. Use antes de files_read para escolher o que ler."),
+   ("files.read","files_read","{path: relative file, offset?: character offset, limit?: max 32000, force?: bool}",ToolEffect.Read,"Le trecho de arquivo com hash do conteudo. Trecho identico ja entregue nesta sessao volta como unchanged=true sem conteudo; force=true reenvia."),
    ("files.write","files_write","{path: relative file, content: string}",ToolEffect.Write,"Substitui o arquivo inteiro (atomico) em raiz autorizada; apenas implementer/repairer. Leia antes e envie o conteudo completo final; nunca grave conteudo de teste ou placeholder para sondar permissao."),
    ("memory.search","memory_search","{query: string, limit?: 1..16}",ToolEffect.Read,"Busca memorias verificadas da spec atual e entradas da spec."),
    ("tools.search","tools_search","{query: string}",ToolEffect.Read,"Descobre ferramentas por nome/descricao."),

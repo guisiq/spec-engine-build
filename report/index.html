@@ -364,7 +364,7 @@ for (const s of (D.sessions || [])) {
   a.calls = s.tools.map(x => {
     const inner = x.name.startsWith("engine_call:") ? x.name.slice(12) : null;
     const start = t(x.start), end = t(x.end);
-    return { id:x.id, name:x.name, tool:x.tool, inner, lines:x.lines, chars:x.chars, body:x.body, effect:effectFor(x.tool, inner, x.args), target:x.target, args:x.args, result:x.result, resultChars:x.resultChars,
+    return { id:x.id, name:x.name, tool:x.tool, inner, lines:x.lines, chars:x.chars, body:x.body, effect:effectFor(x.tool, inner, x.args), target:x.target, args:x.args, argsPreview:x.argsPreview, result:x.result, resultPreview:x.resultPreview, resultChars:x.resultChars,
       contextTokens:x.contextTokens, turn:x.turn, start, end, status:Number.isFinite(end) ? (x.success ? "ok" : "falhou") : "pendente",
       error:x.success === false ? (x.result || "").slice(0, 300) : null };
   });
@@ -616,12 +616,12 @@ function conversation(a, timeline) {
             ${kv("Custo (multiplicador)", num(l.cost))}${kv("apiCallId", `<code>${esc(l.apiCallId ?? "")}</code>`)}</table>
         </div></details>`);
     } else if (x.kind === "evento") {
-      html.push(`<details class="row ev"><summary>${IC.warn}<span class="warn">${esc(x.o.type)}</span>${off}</summary><pre>${esc(x.o.text)}</pre></details>`);
+      html.push(`<details class="row ev"><summary>${IC.warn}<span class="warn">${esc(x.o.type)}</span>${off}</summary>${textBlock(x.o.textPreview ?? x.o.text, "Evento da sessão")}</details>`);
     } else {
       const c = x.c; const d = describeTool(c); const fail = c.status === "falhou";
       html.push(`<details class="row tool ${fail ? "fail" : ""} ${esc(c.effect)}"><summary>${fail ? IC.x : d.ic}<span class="txt">${d.html}</span>${fail ? '<span class="pill bad">falhou</span>' : c.status === "pendente" ? '<span class="pill warn">em andamento</span>' : ""}<span class="dur">${dur(c.ms)}</span>${off}</summary>
-        <div class="body">${d.extra ?? ""}${d.code ? `<pre class="code">${esc(d.code)}</pre>` : !d.noArgs && c.args && c.args !== "{}" ? `<div class="lbl">argumentos</div><pre>${esc(prettyJson(c.args))}</pre>` : ""}
-        ${c.result != null ? `<div class="lbl">resultado <span class="muted">${k(c.resultChars)} chars${c.contextTokens ? ` · contexto ${k(c.contextTokens)} tokens` : ""}</span></div><pre>${esc(prettyResult(c.result))}</pre>` : ""}</div></details>`);
+        <div class="body">${d.extra ?? ""}${d.code ? textBlock(d.code, "Código ou comando da ferramenta", true) : !d.noArgs && c.args && c.args !== "{}" ? `<div class="lbl">argumentos</div>${textBlock(toolArgsText(c), "Argumentos da ferramenta")}` : ""}
+        ${c.result != null ? `<div class="lbl">resultado <span class="muted">${k(c.resultChars)} chars${c.contextTokens ? ` · contexto ${k(c.contextTokens)} tokens` : ""}</span></div>${textBlock(toolResultText(c), "Resultado da ferramenta")}` : ""}</div></details>`);
     }
   }
   return html.join("") || `<p class="muted">Sem eventos de sessão.</p>`;
@@ -630,13 +630,16 @@ function commandView(calls, agentStart) {
   if (!calls.length) return '<p class="muted">Nenhuma chamada de script ou terminal foi registrada nesta execução do agente.</p>';
   return calls.map(c => {
     const d = describeTool(c); const fail = c.status === "falhou";
-    const args = c.args && c.args !== "{}" ? `<div class="lbl">argumentos</div><pre>${esc(prettyJson(c.args))}</pre>` : "";
-    const result = c.result != null ? `<div class="lbl">resultado <span class="muted">${k(c.resultChars)} chars${c.contextTokens ? ` · contexto ${k(c.contextTokens)} tokens` : ""}</span></div><pre>${esc(prettyResult(c.result))}</pre>` : "";
+    const args = c.args && c.args !== "{}" ? `<div class="lbl">argumentos</div>${textBlock(toolArgsText(c), "Argumentos da ferramenta")}` : "";
+    const result = c.result != null ? `<div class="lbl">resultado <span class="muted">${k(c.resultChars)} chars${c.contextTokens ? ` · contexto ${k(c.contextTokens)} tokens` : ""}</span></div>${textBlock(toolResultText(c), "Resultado da ferramenta")}` : "";
     return `<details class="row tool Compute ${fail ? "fail" : ""}"><summary>${fail ? IC.x : d.ic}<span class="txt">${d.html}</span>${fail ? '<span class="pill bad">falhou</span>' : c.status === "pendente" ? '<span class="pill warn">em andamento</span>' : ""}<span class="dur">${dur(c.ms)}</span><span class="off" title="${hm(c.start)}">+${dur(c.start - agentStart)}</span></summary>
-      <div class="body">${d.code ? `<pre class="code">${esc(d.code)}</pre>` : args}${result}</div></details>`;
+      <div class="body">${d.code ? textBlock(d.code, "Código ou comando da ferramenta", true) : args}${result}</div></details>`;
   }).join("");
 }
 const prettyJson = s => { const j = tryJson(s); return j ? JSON.stringify(j, null, 2) : s; };
+const toolArgsText = c => c.argsPreview ?? (SpecReportFiles.formatToolArguments?.(c.args) ?? prettyJson(c.args));
+const toolResultText = c => c.resultPreview ?? (SpecReportFiles.formatToolResult?.(c.result) ?? prettyResult(c.result));
+const textBlock = (text, label, code = false) => `<pre${code ? ' class="code"' : ""} tabindex="0" role="region" aria-label="${esc(label)}"><code>${esc(text)}</code></pre>`;
 
 function renderActivity() {
   const now = Date.now();
@@ -772,10 +775,10 @@ function render() {
     let n = 0;
     const rows = timeline.map(x => {
       if (x.kind === "tool") { const c = x.c; return { ...c, n:++n, type:isExecutionTool(c) ? "script/terminal" : "ferramenta", label:c.name, ms:c.ms,
-        info:c.target ?? "", detail:`${c.args ? `<b>args</b><pre>${esc(c.args)}</pre>` : ""}${c.result != null ? `<b>resultado</b> <span class="muted">${num(c.resultChars, 0)} chars${c.contextTokens ? ` · contexto ${num(c.contextTokens, 0)} tokens` : ""}</span><pre>${esc(c.result)}</pre>` : ""}${c.script ? `<pre>${esc(JSON.stringify(c.script))}</pre>` : ""}` }; }
+        info:c.target ?? "", detail:`${c.args ? `<b>args</b>${textBlock(toolArgsText(c), "Argumentos da ferramenta")}` : ""}${c.result != null ? `<b>resultado</b> <span class="muted">${num(c.resultChars, 0)} chars${c.contextTokens ? ` · contexto ${num(c.contextTokens, 0)} tokens` : ""}</span>${textBlock(toolResultText(c), "Resultado da ferramenta")}` : ""}${c.script ? textBlock(SpecReportFiles.formatToolArguments?.(c.script) ?? JSON.stringify(c.script), "Script da ferramenta", true) : ""}` }; }
       if (x.kind === "llm") { const l = x.l; return { start:l.start, type:"LLM", label:l.model, ms:l.ms, status:"",
         info:`in ${num(l.input, 0)} · cache r/w ${num(l.cacheRead, 0)}/${num(l.cacheWrite, 0)} · out ${num(l.output, 0)} · raciocínio ${num(l.reasoning, 0)} · TTFT ${dur(l.ttft)}` }; }
-      if (x.kind === "evento") return { start:x.at, type:"evento", label:x.o.type, ms:NaN, status:"", info:"", detail:`<pre>${esc(x.o.text)}</pre>` };
+      if (x.kind === "evento") return { start:x.at, type:"evento", label:x.o.type, ms:NaN, status:"", info:"", detail:textBlock(x.o.textPreview ?? x.o.text, "Evento da sessão") };
       return { start:x.at, type:x.kind === "user" ? "prompt" : "mensagem", label:x.kind, ms:NaN, status:"", info:x.m.text.slice(0, 160), detail:`<pre>${esc(x.m.text)}</pre>` };
     });
     table($("#calls"), [

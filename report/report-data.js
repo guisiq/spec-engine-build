@@ -6,6 +6,49 @@
     const text = typeof value === "string" ? value : JSON.stringify(value);
     return text.length > limit ? `${text.slice(0, limit)}... [+${text.length - limit} chars]` : text;
   };
+  const maybeJson = text => {
+    try { return { parsed:true, value:JSON.parse(text) }; }
+    catch (error) { if (error instanceof SyntaxError) return { parsed:false, value:text }; throw error; }
+  };
+  const displayJson = value => JSON.stringify(value, null, 2).replace(/\\(\\|n|r)/g, (match, escape) =>
+    escape === "\\" ? match : escape === "n" ? "\n" : "\r");
+  function formatToolArguments(value) {
+    if (typeof value === "string") {
+      const parsed = maybeJson(value);
+      if (!parsed.parsed) return value;
+      value = parsed.value;
+    }
+    return typeof value === "string" ? value : displayJson(value);
+  }
+  // Fragmentos JSON truncados (ex.: "Preview (first 500 chars)" do SDK) não podem ser parseados; desfaz só os escapes de forma tolerante.
+  const looseUnescape = text => {
+    const match = /^([\s\S]*?Preview \(first \d+ chars\):\s*)?(\s*"?[[{]\s*(?:\\r|\\n|\\"|"|\{|\[)[\s\S]*)$/.exec(text);
+    if (!match) return text;
+    let body = match[2];
+    for (let level = 0; level < 5 && /\\[nrt"\\]/.test(body); level++) {
+      const quoted = body.trimStart().startsWith("\"");
+      body = body.replace(/\\(u[0-9a-fA-F]{4}|[nrt"\\/])/g, (_, e) =>
+        e[0] === "u" ? String.fromCharCode(parseInt(e.slice(1), 16)) : e === "n" ? "\n" : e === "r" ? "" : e === "t" ? "\t" : e);
+      if (quoted) body = body.trimStart().replace(/^"/, "");
+    }
+    return (match[1] ?? "") + body.replace(/\r\n/g, "\n");
+  };
+  function formatToolResult(text) {
+    const parsed = maybeJson(text);
+    if (!parsed.parsed) return looseUnescape(text);
+    let value = parsed.value;
+    if (typeof value === "string") {
+      const inner = maybeJson(value);
+      if (inner.parsed && inner.value !== null && typeof inner.value === "object") value = inner.value;
+    }
+    if (typeof value === "string") return value;
+    if (value && !Array.isArray(value) && typeof value.content === "string") return value.content;
+    if (value && !Array.isArray(value) && typeof value.tree === "string") {
+      const { tree, ...metadata } = value;
+      return `${displayJson(metadata)}\n\n${tree}`;
+    }
+    return displayJson(value);
+  }
   const parseJson = (text, path) => {
     try { return JSON.parse(text.replace(/^\uFEFF/, "")); }
     catch (error) { throw new Error(`JSON invalido em ${path}: ${error.message}`); }
@@ -207,19 +250,22 @@
           const target = ["path", "cwd", "workingDirectory", "query", "url"].map(key => innerArgs?.[key] ?? args[key]).find(value => value != null);
           const body = ["content", "source", "command", "commandLine", "script", "code"].map(key => innerArgs?.[key] ?? args[key]).find(value => typeof value === "string");
           const tool = { id:d.toolCallId, tool:d.toolName, name:inner ? `engine_call:${inner}` : d.toolName, target:cut(target, 300), args:cut(innerArgs, d.toolName === "engine_submit" ? 16000 : 6000), start:at, turn:d.turnId };
-          if (body != null) { Object.assign(tool, { body:cut(body, 8000), lines:body.split("\n").length, chars:body.length }); if (innerArgs?.content != null) tool.args = cut({ path:innerArgs.path }, 600); }
+          let displayArgs = innerArgs, argsLimit = d.toolName === "engine_submit" ? 16000 : 6000;
+          if (body != null) { Object.assign(tool, { body:cut(body, 8000), lines:body.split("\n").length, chars:body.length }); if (innerArgs?.content != null) { displayArgs = { path:innerArgs.path }; argsLimit = 600; tool.args = cut(displayArgs, argsLimit); } }
+          tool.argsPreview = cut(formatToolArguments(displayArgs), argsLimit);
           tools.set(d.toolCallId, tool); break;
         }
         case "tool.execution_complete": {
           const tool = tools.get(d.toolCallId); if (!tool) break;
-          const result = d.result?.content ?? (d.error ? cut(d.error, 2000) : ""), text = typeof result === "string" ? result : JSON.stringify(result);
-          Object.assign(tool, { end:at, success:!!d.success, resultChars:text.length, result:cut(text, 2500), resultTokens:d.toolTelemetry?.metrics?.result_token_count, contextTokens:d.toolTelemetry?.metrics?.context_current_tokens }); break;
+          const result = d.result?.content ?? (d.error || ""), full = typeof result === "string" ? result : JSON.stringify(result);
+          const text = d.result?.content == null && d.error ? cut(full, 2000) : full;
+          Object.assign(tool, { end:at, success:!!d.success, resultChars:text.length, result:cut(text, 2500), resultPreview:cut(formatToolResult(full), 2500), resultTokens:d.toolTelemetry?.metrics?.result_token_count, contextTokens:d.toolTelemetry?.metrics?.context_current_tokens }); break;
         }
         case "session.usage_record": {
           const usage = d.usage ?? {}; llm.push({ at, model:usage.model, ms:usage.duration, ttft:usage.timeToFirstTokenMs, input:usage.inputTokens, output:usage.outputTokens, cacheRead:usage.cacheReadTokens, cacheWrite:usage.cacheWriteTokens, reasoning:usage.reasoningTokens, initiator:usage.initiator, apiCallId:usage.apiCallId, finish:usage.finishReason, effort:usage.reasoningEffort, cost:usage.cost, itl:usage.interTokenLatencyMs, maxPrompt:usage.maxPromptTokens, bodyBytes:usage.requestBodyBytes, toolCalls:usage.numToolCalls, toolTokens:usage.toolTokenCount }); break;
         }
         case "session.shutdown": Object.assign(info, { end:at, apiMs:d.accountingSnapshot?.totalApiDurationMs, nanoAiu:d.accountingSnapshot?.totalNanoAiu }); break;
-        default: if (/^session\.(compaction|warning)|error/.test(event.type)) other.push({ at, type:event.type, text:cut(d, 800) });
+        default: if (/^session\.(compaction|warning)|error/.test(event.type)) other.push({ at, type:event.type, text:cut(d, 800), textPreview:cut(formatToolArguments(d), 800) });
       }
     }
     for (const call of llm) { const reason = reasons.get(call.apiCallId); if (reason) Object.assign(call, { thought:reason.text, produced:reason.tools }); }
@@ -317,7 +363,7 @@
     root.addEventListener?.("load", initial);
     root.setInterval?.(() => renderHarnessObservability(root.SpecReportLatest), 1000);
   }
-  const api = { DirectoryReader, ReportSource, ServerReportSource, parseLines, summarizeSession, summarizeGraph, graphAgents, extractProgress, renderHarnessObservability, directoryFromFiles };
+  const api = { DirectoryReader, ReportSource, ServerReportSource, parseLines, summarizeSession, summarizeGraph, graphAgents, extractProgress, renderHarnessObservability, directoryFromFiles, formatToolArguments, formatToolResult };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.SpecReportFiles = api;
 })(globalThis);

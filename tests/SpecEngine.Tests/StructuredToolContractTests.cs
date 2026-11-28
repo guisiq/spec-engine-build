@@ -7,7 +7,7 @@ public sealed class StructuredToolContractTests
  private static JsonElement E(string json)=>JsonSerializer.Deserialize<JsonElement>(json);
  [Fact] public async Task StructuredWriteRoundTripsMultilineSpecialCharactersAndJson()
  {
-  using var f=new Fixture();var broker=new ToolBroker(f.Manifest,f.Manifest.Specs[0],Role.Implementer,new Store(f.Root),"roundtrip");var content="primeira linha\r\n\"aspas\" e barra "+"\\"+" caminho\nUnicode: coração 日本語 😀\n{\"item\":[1,\"x\"]}";var args=JsonSerializer.SerializeToElement(new{path="src/round-trip.txt",content});await broker.CallStructuredAsync("files.write",args,default);Assert.Equal(content,File.ReadAllText(Path.Combine(f.Root,"src","round-trip.txt")));var read=await broker.CallStructuredAsync("files.read",JsonSerializer.SerializeToElement(new{path="src/round-trip.txt",limit=32000}),default);Assert.Equal(content,Json.Decode<JsonElement>(read).GetProperty("content").GetString());
+  using var f=new Fixture();var broker=new ToolBroker(f.Manifest,f.Manifest.Specs[0],Role.Implementer,new Store(f.Root),"roundtrip");var content="primeira linha\r\n\"aspas\" e barra "+"\\"+" caminho\nUnicode: coração 日本語 😀\n{\"item\":[1,\"x\"]}";var args=JsonSerializer.SerializeToElement(new{path="src/round-trip.txt",content});await broker.CallStructuredAsync("files.write",args,default);Assert.Equal(content,File.ReadAllText(Path.Combine(f.Root,"src","round-trip.txt")));var read=await broker.CallStructuredAsync("files.read",JsonSerializer.SerializeToElement(new{path="src/round-trip.txt",limit=32000,force=true}),default);Assert.Equal(content,Json.Decode<JsonElement>(read).GetProperty("content").GetString());
  }
  [Fact] public async Task StructuredCallRejectsMissingUnknownMalformedAndInventedTools()
  {

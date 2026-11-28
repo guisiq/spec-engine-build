@@ -87,6 +87,8 @@ e ferramentas de terminal registradas na sessão Copilot, mostrando comando/cód
 resultado e duração da chamada. O SpecEngine disponibiliza `engine_script` em
 sandbox Docker; não registra comandos de terminal externos como chamadas da sessão.
 Execuções dos gates aparecem separadamente na tabela de verificações.
+Nas prévias das chamadas e dos eventos, o relatório formata quebras de linha
+antes de limitar o texto, preservando sequências `\n` que sejam conteúdo literal.
 
 ## Componentes (seção do plano → arquivo)
 
@@ -119,6 +121,8 @@ loop <manifest.json> [opções de run-all]
 loop-approve <manifest.json>
 loop-status <manifest.json>
 probe-mcp <manifest.json>
+context <manifest.json> <spec-id>
+files <manifest.json> <path> [depth] [--json]
 journal <manifest.json> <spec-id>
 credits <manifest.json> <spec-id>
 addenda <manifest.json> <spec-id>
@@ -284,6 +288,58 @@ chamada **sem ferramentas**; o agente responde em texto e a execução falhava c
   como resultado `failure` com a mensagem, em vez do genérico
   `Tool execution failed`, para que o agente corrija um `engine_submit`
   inválido.
+
+#### Contexto inicial, mapa do repositório e passagem entre etapas
+
+Medição em 5 execuções da pesquisa CGP v2: 81% das 540 chamadas eram navegação,
+e 149 de 328 `files.read` repetiam arquivo já lido na mesma execução. Três
+mecanismos atacam isso (Agentless/repo map do Aider: esqueleto em vez de texto;
+observation masking: ponteiro em vez de saída bruta; prefixo estável para cache):
+
+- **`files_list` enriquecido** (`RepoIndex.cs`): devolve
+  `{path, depth, index, outlined, omittedOutlines, truncated, tree}`. A árvore
+  marca cada arquivo com papel `[contract|code|doc|data|evidence]` e tamanho e
+  inclui o esqueleto dentro de `maxChars` (padrão 16000): em C#, assinaturas via
+  Roslyn (só sintaxe) + primeira frase do `<summary>` XML; títulos em Markdown;
+  chaves de topo em JSON; `def/class` em Python. Evidências não têm esqueleto.
+  Argumentos: `path` (diretório ou arquivo), `depth` 1..6, `outline`, `maxChars`.
+  Ignora ocultos, `bin`, `obj`, `node_modules`, `TestResults`.
+- **Hashes via git**: o cache de esqueletos (`.spec-engine/index/outline-v1/`)
+  é chaveado pelo blob SHA do índice (`git ls-files -s`); só arquivos alterados
+  ou não rastreados passam por `git hash-object --stdin-paths`. Fora de um
+  repositório git, usa SHA-256.
+- **Deduplicação em `files_read`**: por sessão de agente, um trecho já entregue
+  com o mesmo hash volta como `unchanged: true` sem conteúdo (evento
+  `ReadDeduplicated`); `force: true` reenvia. `files_write` marca o conteúdo
+  escrito como entregue. Não atravessa sessões.
+- **Pacote de contexto** (modo Graph, `ContextPack.cs`): antes do prompt do nó
+  entram os contratos (`spec.inputs` + `context.contracts` + `authorityFiles`)
+  completos até `contractChars`; os que não cabem entram como esqueleto. Segue
+  um mapa raso do workspace. Os contratos completos são pré-marcados para a
+  deduplicação. Ao final, a **passagem entre etapas** é montada pelo motor a
+  partir do journal (nós anteriores da execução + `handoffRuns` execuções
+  anteriores da spec): arquivos escritos (com `git diff --numstat` e esqueleto),
+  relidos ≥2× (esqueleto) e evidências (ponteiro + resumo: chaves do JSON, ou
+  cabeçalho/contagem do CSV, ou as últimas 5 linhas redigidas). Arquivos lidos
+  uma vez e contratos ficam de fora. Evento `ContextPackBuilt`.
+
+```json
+"execution": {
+  "context": {
+    "pack": true, "dedupReads": true,
+    "contractChars": 32000, "handoffChars": 8000, "handoffRuns": 2,
+    "contracts": ["orchestrator/gates/research-v2.cs"],
+    "evidence": ["experiments/**/*.json", "runs/**"]
+  }
+}
+```
+
+Sem `execution.context`, o pacote fica desligado e a deduplicação ligada.
+`evidence` soma-se ao padrão `**/*.log`, `**/*.txt`, `**/*.csv`, `**/*.jsonl`,
+`**/*.trx`. Para inspecionar sem gastar créditos: `context <manifest> <spec-id>`
+e `files <manifest> <path> [depth]`. O comando `files` exibe a árvore e os
+esqueletos com quebras de linha; use `--json` para obter o formato JSON original
+em scripts. A saída da ferramenta `files_list` para os agentes permanece em JSON.
 
 - Decisões listadas em `approvalRequiredFor` (padrão: `ScaleUp`) pausam o
   loop até `loop-approve`.

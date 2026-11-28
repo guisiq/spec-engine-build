@@ -121,7 +121,7 @@ public class EngineTests
         Assert.Throws<UnauthorizedAccessException>(() => Paths.Inside(f.Root, ".spec-engine/state.json"));
         Assert.Equal(Path.GetFullPath(f.Root), Paths.Inside(f.Root, "."));
         var listing = await new ToolBroker(m, m.Specs[0], Role.Reviewer, new Store(f.Root), "test").CallAsync("files.list", "{\"path\":\".\"}", default);
-        Assert.StartsWith("[", listing);
+        Assert.Contains("authority.md  [contract", System.Text.Json.JsonDocument.Parse(listing).RootElement.GetProperty("tree").GetString());
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => broker.CallAsync("files.list", "{\"path\":\"./.git\"}", default));
     }
     [Theory]

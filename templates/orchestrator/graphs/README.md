@@ -9,3 +9,5 @@ O gate `harness-eligibility` usa parâmetros declarativos de `graph.parameters` 
 O ramo positivo invoca o papel somente-leitura, valida a proposta, executa um único subgrafo de probe em `GitWorktree` e rejeita regressão, falha ou política inviável. `harness-archive-selection` arquiva somente um snapshot append-only do mesmo `workloadProfile` e `taskFamily`, preservando o snapshot pai. Mudanças de autoridade, gates, avaliadores ou orçamentos nunca são automáticas: exigem aprovação humana estruturada.
 
 As fixtures `../fixtures/objective-long.json` e `../fixtures/objective-short.json` representam, respectivamente, reuso provável suficiente e um objetivo curto sem benefício agregado.
+
+> ⚠️ **Ao compor grafos com ciclo de reparo:** todo nó `Agent` revisitado pelo ciclo (`review`, `analyst`…) precisa de `maxCalls >= repair.maxCalls + 1`, e `maxVisits` precisa ser pelo menos esse valor. Caso contrário, a execução falha com `No '<id>' excedeu maxCalls.` / `excedeu maxVisits.` em vez de ir para `blocked`. Veja a regra 4 em [`../README.md`](../README.md).

@@ -75,6 +75,12 @@ Pending ──► Implementing (Implementer / Repairer)
 3. **Pausa cooperativa por prazo do gate (Exit Code `3`):**
    - Quando o tempo restante do gate chega a `RESEARCH_GATE_MARGIN_SECONDS` (padrão 600 s), o experimento salva `checkpoint.json` + `progress.json` e encerra como `interrupted` (`stoppedBy: gate-deadline`).
    - Não edite o código do experimento quando o gate parar por prazo: basta rodar novamente a verificação para retomar da mesma chave.
+4. **⚠️ Limites de nós em ciclos de reparo (`maxCalls` / `maxVisits`):**
+   - `maxCalls` de um nó `Agent` é contado por execução do grafo, **antes** de invocar o agente. Ao estourar, o executor lança `InvalidOperationException: No '<id>' excedeu maxCalls.` e a execução termina como `RunFailed`: não segue para `blocked` e não há veredito, mas os créditos já foram gastos. O mesmo vale para `maxVisits` (`excedeu maxVisits`).
+   - Todo nó que fica **dentro** do ciclo `repair → gate → … → repair` é revisitado a cada reparo. Isso vale para `review`, `analyst`, `gate` e `final_gate`. Com `review.maxCalls: 1`, qualquer veredito `Repair` do revisor derruba a execução na revisão seguinte.
+   - Regra ao elaborar o manifesto: para cada nó `Agent` do ciclo, use `maxCalls >= repair.maxCalls + 1`. Use também `graph.maxVisits` (ou `node.maxVisits`) maior ou igual ao maior desses valores, porque `maxVisits` limita as visitas **por nó**.
+   - Exemplo coerente: `repair.maxCalls: 6`, `review.maxCalls: 7`, `analyst.maxCalls: 7` (se estiver no ciclo), `maxVisits: 7`. Confira também se `creditBudget` comporta o número de voltas permitido.
+   - Nós fora do ciclo (por exemplo `architect` e `implement` na entrada) podem manter `maxCalls: 1`.
 
 ---
 

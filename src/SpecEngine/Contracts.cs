@@ -23,7 +23,13 @@ public sealed partial record Manifest
 }
 public enum ExecutionMode { Standard, Graph }
 public enum ExternalEditPolicy { Block, Warn }
-public sealed record ExecutionSettings(ExecutionMode Mode = ExecutionMode.Standard, string? DefaultGraph = null, bool AutoApproveSplits = false, ExternalEditPolicy ExternalEdits = ExternalEditPolicy.Block, decimal SubmitReserve = 0.2m);
+public sealed record ExecutionSettings(ExecutionMode Mode = ExecutionMode.Standard, string? DefaultGraph = null, bool AutoApproveSplits = false, ExternalEditPolicy ExternalEdits = ExternalEditPolicy.Block, decimal SubmitReserve = 0.2m, ContextSettings? Context = null);
+/// <summary>Contexto inicial dos agentes: pacote de contratos + handoff entre etapas, deduplicação de leituras e classificação de arquivos.</summary>
+public sealed record ContextSettings(bool Pack = true, bool DedupReads = true, int ContractChars = 32000, int HandoffChars = 8000, int HandoffRuns = 2, string[]? Contracts = null, string[]? Evidence = null)
+{
+    public static readonly string[] DefaultEvidence = ["**/*.log", "**/*.txt", "**/*.csv", "**/*.jsonl", "**/*.trx"];
+    public static ContextSettings For(Manifest manifest) => manifest.Execution?.Context ?? new(Pack: false);
+}
 public sealed record SpecProfile(string[] Specs, RoleSettings[]? Roles = null, int? ContextChars = null, int? MaxToolCalls = null, string[]? AuthorityWrites = null, decimal? CreditBudget = null, string? Graph = null);
 public sealed record McpServerSettings(string Type, string[] Tools, string? Command = null, string[]? Args = null, string? Url = null, Dictionary<string, string>? Env = null, Dictionary<string, string>? Headers = null, int? TimeoutMs = null);
 public sealed record LoopSettings(string Scope, string IdPrefix, string ProposalFile, string SpecRoot, string AnalysisTemplate, string[] CommonInputs, string[] VerifyIds, string[] AnalysisAcceptance, int MaxIterations = 20, LoopDecision[]? ApprovalRequiredFor = null);
