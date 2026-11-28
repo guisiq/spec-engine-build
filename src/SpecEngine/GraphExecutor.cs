@@ -1,185 +1,78 @@
+using System.Collections.Concurrent;
 namespace SpecEngine;
-
 public sealed record GraphAgentRequest(string ExecutionId, GraphDefinition Graph, GraphNode Node, RoleDefinition Role, SpecDefinition Spec, string Workspace, decimal RemainingCredits, int Attempt, string Prompt = "", string NodePath = "", int? MaxCalls = null);
 public interface IGraphAgentRunner { Task<AgentResult> RunAsync(GraphAgentRequest request, CancellationToken ct); }
-
 public sealed class GraphExecutor(IAgentRunner agents, IVerifier verifier, IGraphAgentRunner? customAgents = null)
 {
-    private sealed class Budget(decimal remaining)
-    {
-        public decimal Remaining { get; private set; } = remaining;
-        public void Spend(decimal value)
-        {
-            if (value < 0 || value > Remaining) throw new InvalidOperationException("Orçamento do grafo excedido.");
-            Remaining -= value;
-        }
-    }
-
+    private sealed class Budget(decimal remaining) { public decimal Remaining { get; private set; } = remaining; public void Spend(decimal value) { if (value < 0 || value > Remaining) throw new InvalidOperationException("Orcamento do grafo excedido."); Remaining -= value; } }
     public async Task<GraphExecutionResult> ExecuteAsync(Manifest manifest, string graphId, SpecDefinition spec, CancellationToken ct)
     {
-        manifest = ManifestComposition.Resolve(manifest);
-        GraphValidator.Validate(manifest);
-        var root = (manifest.Graphs ?? []).SingleOrDefault(g => g.Id == graphId) ?? throw new InvalidOperationException($"Grafo nao declarado: {graphId}.");
-        var budget = new Budget(root.CreditBudget ?? manifest.CreditBudget ?? decimal.MaxValue);
-        var calls = new Dictionary<(string, string), int>();
-        var store = new Store(manifest.Workspace);
-        var runId = Guid.NewGuid().ToString("N");
-        var state = new Dictionary<string, string>(StringComparer.Ordinal) { ["spec"] = spec.Id, ["graph"] = root.Id };
-        var result = await ExecuteGraphAsync(manifest, root, spec, store, runId, 0, root.Id, state, budget, calls, ct);
-        return result with { RemainingCredits = budget.Remaining };
+        manifest = ManifestComposition.Resolve(manifest); GraphValidator.Validate(manifest); var root = (manifest.Graphs ?? []).SingleOrDefault(g => g.Id == graphId) ?? throw new InvalidOperationException($"Grafo nao declarado: {graphId}."); var budget = new Budget(root.CreditBudget ?? manifest.CreditBudget ?? decimal.MaxValue); var result = await ExecuteGraphAsync(manifest, root, spec, new Store(manifest.Workspace), Guid.NewGuid().ToString("N"), 0, root.Id, new(StringComparer.Ordinal) { ["spec"] = spec.Id, ["graph"] = root.Id }, budget, new(), ct); return result with { RemainingCredits = budget.Remaining };
     }
-
-    private async Task<GraphExecutionResult> ExecuteGraphAsync(Manifest manifest, GraphDefinition graph, SpecDefinition spec, Store store, string runId, int depth, string nodePath, Dictionary<string, string> input, Budget parentBudget, Dictionary<(string, string), int> calls, CancellationToken ct)
+    private async Task<GraphExecutionResult> ExecuteGraphAsync(Manifest manifest, GraphDefinition graph, SpecDefinition spec, Store store, string runId, int depth, string nodePath, Dictionary<string, string> input, Budget parentBudget, ConcurrentDictionary<(string, string), int> calls, CancellationToken ct)
     {
-        if (depth > manifest.MaxSubgraphDepth || depth > (graph.MaxDepth ?? manifest.MaxSubgraphDepth))
-            throw new InvalidOperationException($"Profundidade maxima excedida no grafo '{graph.Id}'.");
-        var roles = GraphValidator.Roles(manifest, graph.RoleSet);
-        var nodes = graph.Nodes.ToDictionary(n => n.Id, StringComparer.Ordinal);
-        var pipeline = LoopMiddlewarePipeline.From(manifest, graph);
-        var graphLimit = graph.CreditBudget ?? parentBudget.Remaining;
-        var budget = new Budget(Math.Min(parentBudget.Remaining, graphLimit));
-        var startingBudget = budget.Remaining;
-        var visits = new Dictionary<string, int>(StringComparer.Ordinal);
-        var visited = new List<string>(); var transitions = new List<GraphTransition>(); var results = new List<GraphNodeResult>();
-        var current = graph.EntryNode; Verdict? lastVerdict = null; AgentResult? lastAgent = null; bool? gateOk = null; int? exitCode = null;
-        var maxSteps = graph.MaxVisits.HasValue ? checked(graph.MaxVisits.Value * graph.Nodes.Length) : 10_000;
-        WriteState(manifest, spec, graph, nodePath, input, depth, budget.Remaining);
-        for (var step = 0; step < maxSteps; step++)
+        if (depth > manifest.MaxSubgraphDepth || depth > (graph.MaxDepth ?? manifest.MaxSubgraphDepth)) throw new InvalidOperationException($"Profundidade maxima excedida no grafo '{graph.Id}'.");
+        var roles = GraphValidator.Roles(manifest, graph.RoleSet); var nodes = graph.Nodes.ToDictionary(n => n.Id, StringComparer.Ordinal); var pipeline = LoopMiddlewarePipeline.From(manifest, graph); var limit = graph.CreditBudget ?? parentBudget.Remaining; var budget = new Budget(Math.Min(parentBudget.Remaining, limit)); var start = budget.Remaining; var visits = new Dictionary<string, int>(StringComparer.Ordinal); var visited = new List<string>(); var transitions = new List<GraphTransition>(); var results = new List<GraphNodeResult>(); BranchExecutionResult[]? branches = null; var leases = new ConcurrentBag<GitWorktreeLease>(); var current = graph.EntryNode; Verdict? verdict = null; AgentResult? agent = null; bool? gateOk = null; int? exitCode = null;
+        var maxSteps = graph.MaxVisits.HasValue ? checked(graph.MaxVisits.Value * graph.Nodes.Length) : 10000; WriteState(manifest, spec, graph, nodePath, input, depth, budget.Remaining);
+        try
         {
-            ct.ThrowIfCancellationRequested();
-            var node = nodes[current];
-            var visit = visits.GetValueOrDefault(current) + 1; visits[current] = visit;
-            var limit = node.MaxVisits ?? graph.MaxVisits;
-            if (limit.HasValue && visit > limit.Value) throw new InvalidOperationException($"No '{current}' excedeu maxVisits ({limit.Value}) no grafo '{graph.Id}'.");
-            visited.Add(current);
-            store.Event(runId, "NodeEntered", new { graph = graph.Id, node = current, visit, nodePath, depth }, spec.Id);
-            var context = new LoopContext { Manifest = manifest, Graph = graph, Node = node, Spec = spec, Store = store, RunId = runId, Workspace = manifest.Workspace, RemainingCredits = budget.Remaining };
-            if (node.Type == GraphNodeType.Agent) context.Role = roles[node.EffectiveRole];
-            await pipeline.BeforeAsync(context, ct);
-            if (context.Outcome != LoopOutcome.Active)
+            for (var step = 0; step < maxSteps; step++)
             {
-                var stopped = new GraphNodeResult(node.Id, node.Type, Outcome: context.Outcome); results.Add(stopped);
-                store.Event(runId, "NodeCompleted", new { graph = graph.Id, node = current, outcome = context.Outcome, nodePath, depth }, spec.Id);
-                return Complete(context.Outcome.ToString(), startingBudget, parentBudget, budget, visited, transitions, results, manifest, spec, graph, nodePath, input, depth);
+                ct.ThrowIfCancellationRequested(); var node = nodes[current]; var visit = visits.GetValueOrDefault(current) + 1; visits[current] = visit; if ((node.MaxVisits ?? graph.MaxVisits) is { } visitLimit && visit > visitLimit) throw new InvalidOperationException($"No '{current}' excedeu maxVisits."); visited.Add(current); store.Event(runId, "NodeEntered", new { graph = graph.Id, node = current, visit, nodePath, depth }, spec.Id); var context = new LoopContext { Manifest = manifest, Graph = graph, Node = node, Spec = spec, Store = store, RunId = runId, Workspace = manifest.Workspace, RemainingCredits = budget.Remaining }; if (node.Type == GraphNodeType.Agent) context.Role = roles[node.EffectiveRole]; await pipeline.BeforeAsync(context, ct); if (context.Outcome != LoopOutcome.Active) { results.Add(new(node.Id, node.Type, Outcome: context.Outcome)); return Finish(context.Outcome.ToString()); }
+                var result = await Node(node, visit, context); context.GateResults = result.Commands; context.AgentResult = node.Type == GraphNodeType.Agent ? agent : null; await pipeline.AfterAsync(context, ct); agent = context.AgentResult ?? agent; verdict = node.Type == GraphNodeType.Agent ? agent?.Verdict ?? result.Verdict : node.Type is GraphNodeType.Subgraph or GraphNodeType.FanIn ? result.Verdict : verdict; Publish(input, node, verdict, agent, gateOk, exitCode); var completed = result with { Verdict = verdict, Outcome = context.Outcome }; results.Add(completed); store.Event(runId, "NodeCompleted", new { graph = graph.Id, node = current, verdict, gateOk = result.GateOk, exitCode = result.ExitCode, outcome = context.Outcome, nodePath, depth }, spec.Id); if (context.Outcome != LoopOutcome.Active) return Finish(context.Outcome.ToString()); if (graph.TerminalNodes.Contains(current, StringComparer.Ordinal)) { if ((verdict is null || verdict == Verdict.Pass) && gateOk != false) await pipeline.BeforeCommitAsync(context, ct); input["terminalNode"] = current; return Finish(current); } var outgoing = graph.Edges.Where(e => e.From == current).OrderByDescending(e => e.Priority).ToArray(); var selected = outgoing.FirstOrDefault(e => e.Guard is not null && Matches(e.Guard, visit)) ?? outgoing.FirstOrDefault(e => e.Guard is null) ?? throw new InvalidOperationException($"Nenhuma guarda correspondeu no '{current}'."); transitions.Add(new(current, selected.To, selected.Priority)); store.Event(runId, "EdgeTaken", new { graph = graph.Id, from = current, to = selected.To, nodePath, depth }, spec.Id); current = selected.To;
             }
-            var result = await ExecuteNodeAsync(node, visit, context);
-            context.GateResults = result.Commands;
-            context.AgentResult = node.Type == GraphNodeType.Agent ? lastAgent : null;
-            await pipeline.AfterAsync(context, ct);
-            lastAgent = context.AgentResult ?? lastAgent;
-            lastVerdict = node.Type == GraphNodeType.Subgraph ? result.Verdict : node.Type == GraphNodeType.Agent ? lastAgent?.Verdict : lastVerdict;
-            PublishOutputs(input, node, lastVerdict, lastAgent, gateOk, exitCode);
-            var completed = result with { Verdict = lastVerdict, Outcome = context.Outcome };
-            results.Add(completed);
-            store.Event(runId, "NodeCompleted", new { graph = graph.Id, node = current, verdict = completed.Verdict, gateOk = result.GateOk, exitCode = result.ExitCode, outcome = context.Outcome, nodePath, depth }, spec.Id);
-            if (context.Outcome != LoopOutcome.Active)
-                return Complete(context.Outcome.ToString(), startingBudget, parentBudget, budget, visited, transitions, results, manifest, spec, graph, nodePath, input, depth);
-            if (graph.TerminalNodes.Contains(current, StringComparer.Ordinal))
-            {
-                if ((lastVerdict is null || lastVerdict == Verdict.Pass) && gateOk != false) await pipeline.BeforeCommitAsync(context, ct);
-                input["terminalNode"] = current;
-                return Complete(current, startingBudget, parentBudget, budget, visited, transitions, results, manifest, spec, graph, nodePath, input, depth);
-            }
-            var outgoing = graph.Edges.Where(e => e.From == current).OrderByDescending(e => e.Priority).ToArray();
-            var selected = outgoing.FirstOrDefault(e => e.Guard is not null && Matches(e.Guard, visit)) ?? outgoing.FirstOrDefault(e => e.Guard is null);
-            if (selected is null) throw new InvalidOperationException($"Nenhuma guarda correspondeu a saida do no '{current}' no grafo '{graph.Id}'.");
-            transitions.Add(new(current, selected.To, selected.Priority));
-            store.Event(runId, "EdgeTaken", new { graph = graph.Id, from = selected.From, to = selected.To, priority = selected.Priority, nodePath, depth }, spec.Id);
-            current = selected.To;
+            throw new InvalidOperationException($"Execucao do grafo '{graph.Id}' excedeu etapas.");
         }
-        throw new InvalidOperationException($"Execucao do grafo '{graph.Id}' excedeu o limite deterministico de etapas.");
+        finally { foreach (var lease in leases) await lease.DisposeAsync(); }
 
-        async Task<GraphNodeResult> ExecuteNodeAsync(GraphNode node, int visit, LoopContext context)
+        GraphExecutionResult Finish(string terminal) { var spent = start - budget.Remaining; if (!ReferenceEquals(parentBudget, budget)) parentBudget.Spend(spent); WriteState(manifest, spec, graph, nodePath, input, depth, budget.Remaining); return new(graph.Id, terminal, visited.ToArray(), transitions.ToArray(), results.ToArray(), budget.Remaining, new(input, StringComparer.Ordinal)); }
+        bool Matches(EdgeGuard guard, int fromVisits) => guard.Verdict.HasValue ? verdict == guard.Verdict : guard.GateOk.HasValue ? gateOk == guard.GateOk : guard.ExitCode.HasValue ? exitCode == guard.ExitCode : guard.NodeVisits.HasValue ? fromVisits < guard.NodeVisits.Value : guard.RemainingCredits.HasValue ? budget.Remaining >= guard.RemainingCredits.Value : guard.OpenFindings.HasValue ? (agent?.Findings.Length ?? 0) == guard.OpenFindings.Value : false;
+        async Task<GraphNodeResult> Node(GraphNode node, int visit, LoopContext context)
         {
             switch (node.Type)
             {
-                case GraphNodeType.Agent:
-                    var definition = context.Role!;
-                    var callKey = (nodePath, node.Id);
-                    calls[callKey] = calls.GetValueOrDefault(callKey) + 1;
-                    if (node.MaxCalls.HasValue && calls[callKey] > node.MaxCalls.Value) throw new InvalidOperationException($"No '{node.Id}' excedeu maxCalls.");
-                    AgentResult agent;
-                    if (customAgents is not null)
-                        agent = await customAgents.RunAsync(new(runId, graph, node, definition, spec, manifest.Workspace, budget.Remaining, visit, context.Prompt, nodePath, node.MaxCalls), ct);
-                    else
-                    {
-                        if (!Enum.TryParse<Role>(definition.Id, true, out var legacy)) throw new InvalidOperationException($"Papel customizado '{definition.Id}' exige IGraphAgentRunner.");
-                        var broker = new ToolBroker(manifest, spec, legacy, store, runId, maxCalls: node.MaxCalls ?? manifest.MaxToolCalls) { Middleware = (tool, arguments, callCt, next) => pipeline.ToolAsync(context, tool, arguments, next, callCt) };
-                        agent = await agents.RunAsync(new(runId, legacy, spec, context.Prompt, manifest.Workspace, Settings: new(legacy, definition.Model, definition.MaxAiCredits, definition.Experimental, definition.Escalation)), broker, ct);
-                    }
-                    lastAgent = agent;
-                    if (agent.Usage?.AiCredits is { } cost) budget.Spend(cost);
-                    return new(node.Id, node.Type, agent.Verdict);
-                case GraphNodeType.Gate:
-                    var ids = node.VerifyIds!;
-                    var staged = manifest with { Verification = manifest.Verification.Where(v => ids.Contains(v.Id, StringComparer.Ordinal)).ToArray() };
-                    var commands = await verifier.VerifyAsync(staged, ct);
-                    var selected = ids.Select(id => commands.SingleOrDefault(c => c.Id == id) ?? new CommandResult(id, -1, false, "Gate nao retornado pelo verificador.", 0)).ToArray();
-                    gateOk = selected.All(r => r.ExitCode == 0 && !r.TimedOut);
-                    exitCode = gateOk.Value ? 0 : selected.First(r => r.ExitCode != 0 || r.TimedOut).ExitCode;
-                    return new(node.Id, node.Type, GateOk: gateOk, ExitCode: exitCode, Commands: selected);
-                case GraphNodeType.Decision:
-                    return new(node.Id, node.Type, lastVerdict, gateOk, exitCode);
-                case GraphNodeType.Subgraph:
-                    var target = (manifest.Graphs ?? []).Single(g => g.Id == node.EffectiveSubgraph);
-                    var childPath = nodePath + "/" + node.Id;
-                    var childInput = new Dictionary<string, string>(StringComparer.Ordinal);
-                    foreach (var binding in node.InputBindings ?? []) childInput[binding.Key] = input.TryGetValue(binding.Value, out var value) ? value : binding.Value;
-                    decimal childLimit = budget.Remaining;
-                    if (node.BudgetShare is { } share) childLimit = share <= 1 ? budget.Remaining * share : Math.Min(budget.Remaining, share);
-                    childLimit = Math.Min(childLimit, target.CreditBudget ?? childLimit);
-                    var childBudget = new Budget(childLimit);
-                    var child = await ExecuteGraphAsync(manifest, target, spec, store, runId, depth + 1, childPath, childInput, childBudget, calls, ct);
-                    budget.Spend(childLimit - child.RemainingCredits);
-                    foreach (var binding in node.OutputBindings ?? [])
-                        if (childInput.TryGetValue(binding.Value, out var output)) input[binding.Key] = output;
-                    WriteState(manifest, spec, graph, nodePath, input, depth, budget.Remaining);
-                    return new(node.Id, node.Type, child.NodeResults.LastOrDefault()?.Verdict, SubgraphResult: child);
-                default: throw new InvalidDataException($"Tipo de no nao executavel: {node.Type}.");
+                case GraphNodeType.Agent: { var definition = context.Role!; var key = (nodePath, node.Id); var count = calls.AddOrUpdate(key, 1, (_, old) => old + 1); if (node.MaxCalls is { } max && count > max) throw new InvalidOperationException($"No '{node.Id}' excedeu maxCalls."); AgentResult value; if (customAgents is not null) value = await customAgents.RunAsync(new(runId, graph, node, definition, spec, manifest.Workspace, budget.Remaining, visit, context.Prompt, nodePath, node.MaxCalls), ct); else { if (!Enum.TryParse<Role>(definition.Id, true, out var legacy)) throw new InvalidOperationException($"Papel customizado '{definition.Id}' exige IGraphAgentRunner."); var broker = new ToolBroker(manifest, spec, legacy, store, runId, maxCalls: node.MaxCalls ?? manifest.MaxToolCalls) { Middleware = (tool, args, callCt, next) => pipeline.ToolAsync(context, tool, args, next, callCt) }; value = await agents.RunAsync(new(runId, legacy, spec, context.Prompt, manifest.Workspace, Settings: new(legacy, definition.Model, definition.MaxAiCredits, definition.Experimental, definition.Escalation)), broker, ct); } agent = value; if (value.Usage?.AiCredits is { } cost) budget.Spend(cost); return new(node.Id, node.Type, value.Verdict); }
+                case GraphNodeType.Gate: var commands = await verifier.VerifyAsync(manifest with { Verification = manifest.Verification.Where(v => node.VerifyIds!.Contains(v.Id, StringComparer.Ordinal)).ToArray() }, ct); var selected = node.VerifyIds!.Select(id => commands.SingleOrDefault(x => x.Id == id) ?? new CommandResult(id, -1, false, "Gate nao retornado.", 0)).ToArray(); gateOk = selected.All(x => x.ExitCode == 0 && !x.TimedOut); exitCode = gateOk.Value ? 0 : selected.First(x => x.ExitCode != 0 || x.TimedOut).ExitCode; return new(node.Id, node.Type, GateOk: gateOk, ExitCode: exitCode, Commands: selected);
+                case GraphNodeType.Decision: return new(node.Id, node.Type, verdict, gateOk, exitCode);
+                case GraphNodeType.Subgraph: return await Subgraph(node, input, null);
+                case GraphNodeType.FanOut: branches = await FanOut(node); return new(node.Id, node.Type, branches.All(b => LastVerdict(b.Result) == Verdict.Pass) ? Verdict.Pass : Verdict.Repair, BranchResults: branches);
+                case GraphNodeType.FanIn: if (branches is null) throw new InvalidOperationException("FanIn exige FanOut anterior."); var joined = await Join(node, branches); return joined with { BranchResults = branches };
+                default: throw new InvalidDataException("Tipo de no nao executavel.");
             }
         }
-
-        bool Matches(EdgeGuard guard, int fromVisits)
+        async Task<GraphNodeResult> Subgraph(GraphNode node, Dictionary<string, string> state, GitWorktreeLease? worktree)
         {
-            if (guard.Verdict.HasValue) return lastVerdict == guard.Verdict;
-            if (guard.GateOk.HasValue) return gateOk == guard.GateOk;
-            if (guard.ExitCode.HasValue) return exitCode == guard.ExitCode;
-            if (guard.NodeVisits.HasValue) return fromVisits < guard.NodeVisits.Value;
-            if (guard.RemainingCredits.HasValue) return budget.Remaining >= guard.RemainingCredits.Value;
-            if (guard.OpenFindings.HasValue) return (lastAgent?.Findings.Length ?? 0) == guard.OpenFindings.Value;
-            return false;
+            var target = (manifest.Graphs ?? []).Single(g => g.Id == node.EffectiveSubgraph); var childPath = nodePath + "/" + node.Id + (worktree is null ? "" : "/" + worktree.BranchId); var childInput = new Dictionary<string, string>(StringComparer.Ordinal); foreach (var binding in node.InputBindings ?? []) childInput[binding.Key] = state.TryGetValue(binding.Value, out var value) ? value : binding.Value; var share = node.BudgetShare is { } b ? b <= 1 ? budget.Remaining * b : Math.Min(budget.Remaining, b) : budget.Remaining; var childBudget = new Budget(Math.Min(share, target.CreditBudget ?? share)); var childStart = childBudget.Remaining; var childManifest = worktree is null ? manifest : manifest with { Workspace = worktree.Path }; var child = await ExecuteGraphAsync(childManifest, target, spec, store, runId, depth + 1, childPath, childInput, childBudget, calls, ct); budget.Spend(childStart - childBudget.Remaining); foreach (var binding in node.OutputBindings ?? []) if (childInput.TryGetValue(binding.Value, out var output)) state[binding.Key] = output; WriteState(manifest, spec, graph, nodePath, state, depth, budget.Remaining); return new(node.Id, GraphNodeType.Subgraph, LastVerdict(child), SubgraphResult: child);
+        }
+        async Task<BranchExecutionResult[]> FanOut(GraphNode node)
+        {
+            var branchIds = (node.Branches is { Length: > 0 } ? node.Branches : [node.EffectiveSubgraph!]); var availableGraphs = (manifest.Graphs ?? []).ToDictionary(g => g.Id, StringComparer.Ordinal); var policy = graph.Parallelism ?? manifest.Parallelism ?? new(); var initial = new ConcurrentDictionary<string, decimal>(StringComparer.Ordinal);
+            var scheduler = new DagScheduler(policy with { IsolationMode = policy.IsolationMode == IsolationMode.GitWorktree ? IsolationMode.GitWorktree : IsolationMode.DisjointRoots }); var branches = branchIds.Select((id, index) =>
+            {
+                var graphTarget = availableGraphs.TryGetValue(id, out var declared) ? declared : roles.TryGetValue(id, out _) ? new GraphDefinition("branch-" + index + "-" + Paths.Id(id), graph.RoleSet, "work", ["work"], [new("work", GraphNodeType.Agent, Role: id)], [], MaxVisits: 1) : throw new InvalidDataException($"Ramo inexistente: {id}.");
+                var writes = GraphHasWrite(manifest, graphTarget); var roots = writes ? manifest.WritableRoots.Concat(spec.WritableRoots ?? []).Concat(SpecProfilePolicy.AuthorityWrites(manifest, spec.Id)).Distinct(StringComparer.Ordinal).Select(root => Paths.Inside(manifest.Workspace, root)).ToArray() : []; var key = id + "-" + index;
+                return new DagBranch<BranchExecutionResult>(key, [], roots, async token => { GitWorktreeLease? lease = null; if (policy.IsolationMode == IsolationMode.GitWorktree) { lease = await new GitWorktreeIsolation().CreateAsync(manifest.Workspace, Paths.Id(key), token); leases.Add(lease); } var isolated = lease is null ? manifest : manifest with { Workspace = lease.Path }; var quota = budget.Remaining / branchIds.Length; var childBudget = new Budget(Math.Min(quota, graphTarget.CreditBudget ?? quota)); initial[key] = childBudget.Remaining; var result = await ExecuteGraphAsync(isolated, graphTarget, spec, store, runId, depth + 1, nodePath + "/" + node.Id + "/" + key, new(input, StringComparer.Ordinal), childBudget, calls, token); if (lease is not null) await new GitWorktreeIsolation().SnapshotAsync(lease, token); return new(id, result, lease); });
+            }).ToArray();
+            var values = await scheduler.RunAsync(branches, ct); var ordered = branches.Select(b => values[b.Id]).ToArray(); budget.Spend(branches.Sum(b => initial.TryGetValue(b.Id, out var allocated) ? allocated - values[b.Id].Result.RemainingCredits : 0)); return ordered;
+        }
+        async Task<GraphNodeResult> Join(GraphNode node, BranchExecutionResult[] values)
+        {
+            var passed = values.Where(v => LastVerdict(v.Result) == Verdict.Pass).ToArray(); var ok = node.JoinMode switch { FanInMode.All => passed.Length == values.Length, FanInMode.Quorum => passed.Length >= (node.Quorum ?? values.Length), FanInMode.FirstPass => passed.Length > 0, _ => false }; var winner = passed.FirstOrDefault() ?? values.First(); input["selectedBranch"] = winner.BranchId; input["branchResults"] = Json.Encode(values.Select(value => new { branch = value.BranchId, verdict = LastVerdict(value.Result)?.ToString(), summary = value.Result.State?.GetValueOrDefault("summary"), handoff = value.Result.State?.GetValueOrDefault("handoff"), coveredCriteria = value.Result.State?.GetValueOrDefault("coveredCriteria"), findings = value.Result.State?.GetValueOrDefault("findings") }));
+            if (ok)
+            {
+                var worktrees = (node.JoinMode == FanInMode.All ? passed : [winner]).Where(v => v.Worktree is not null).Select(v => v.Worktree!).ToArray(); if (worktrees.Length > 0) await new GitWorktreeIsolation().IntegrateAllAsync(worktrees, ct);
+                if (node.Compose is not null) { var composeBindings = new Dictionary<string, string>(node.InputBindings ?? new Dictionary<string, string>(StringComparer.Ordinal), StringComparer.Ordinal); composeBindings.TryAdd("selectedBranch", "selectedBranch"); composeBindings.TryAdd("branchResults", "branchResults"); var composeNode = node with { Type = GraphNodeType.Subgraph, TargetGraph = node.Compose, InputBindings = composeBindings }; var composed = await Subgraph(composeNode, input, null); return new(node.Id, GraphNodeType.FanIn, composed.Verdict, SubgraphResult: composed.SubgraphResult, SelectedBranch: winner.BranchId); }
+            }
+            return new(node.Id, GraphNodeType.FanIn, ok ? Verdict.Pass : Verdict.Repair, SelectedBranch: winner.BranchId);
         }
     }
-
-    private static void PublishOutputs(Dictionary<string, string> state, GraphNode node, Verdict? verdict, AgentResult? agent, bool? gateOk, int? exitCode)
+    private static bool GraphHasWrite(Manifest manifest, GraphDefinition graph)
     {
-        state["node"] = node.Id;
-        if (verdict is { } value) state["verdict"] = value.ToString();
-        if (gateOk is { } ok) state["gateOk"] = ok ? bool.TrueString : bool.FalseString;
-        if (exitCode is { } code) state["exitCode"] = code.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        if (agent is null) return;
-        state["summary"] = agent.Summary;
-        state["handoff"] = agent.Handoff;
-        state["coveredCriteria"] = Json.Encode(agent.CoveredCriteria);
-        state["findings"] = Json.Encode(agent.Findings);
+        var byId = (manifest.Graphs ?? []).ToDictionary(g => g.Id, StringComparer.Ordinal); var visited = new HashSet<string>(StringComparer.Ordinal);
+        bool Visit(GraphDefinition candidate) { if (!visited.Add(candidate.Id)) return false; var candidateRoles = GraphValidator.Roles(manifest, candidate.RoleSet); if (candidate.Nodes.Where(n => n.Type == GraphNodeType.Agent).Any(n => candidateRoles.TryGetValue(n.EffectiveRole, out var role) && role.Capabilities.Contains(RoleCapability.Write))) return true; foreach (var node in candidate.Nodes.Where(n => n.Type is GraphNodeType.Subgraph or GraphNodeType.FanOut or GraphNodeType.FanIn)) foreach (var id in (node.Branches ?? []).Concat(node.EffectiveSubgraph is null ? [] : [node.EffectiveSubgraph!]).Concat(node.Compose is null ? [] : [node.Compose])) if ((byId.TryGetValue(id, out var child) && Visit(child)) || (candidateRoles.TryGetValue(id, out var branchRole) && branchRole.Capabilities.Contains(RoleCapability.Write))) return true; return false; }
+        return Visit(graph);
     }
-
-    private GraphExecutionResult Complete(string terminal, decimal startingBudget, Budget parent, Budget current, List<string> visited, List<GraphTransition> transitions, List<GraphNodeResult> results, Manifest manifest, SpecDefinition spec, GraphDefinition graph, string nodePath, Dictionary<string, string> state, int depth)
-    {
-        var spent = startingBudget - current.Remaining;
-        var result = new GraphExecutionResult(graph.Id, terminal, visited.ToArray(), transitions.ToArray(), results.ToArray(), current.Remaining);
-        if (!ReferenceEquals(parent, current)) parent.Spend(spent);
-        WriteState(manifest, spec, graph, nodePath, state, depth, current.Remaining);
-        return result;
-    }
-
-    private static void WriteState(Manifest manifest, SpecDefinition spec, GraphDefinition graph, string nodePath, Dictionary<string, string> state, int depth, decimal remaining)
-    {
-        var objective = manifest.Objectives?.FirstOrDefault(o => o.Specs.Contains(spec.Id, StringComparer.Ordinal));
-        var root = objective is null
-            ? Path.Combine(manifest.Workspace, ".spec-engine", "graphs", Paths.Id(spec.Id))
-            : Path.Combine(manifest.Workspace, ".spec-engine", "objectives", Paths.Id(objective.Id), Paths.Id(spec.Id));
-        foreach (var segment in nodePath.Split('/', StringSplitOptions.RemoveEmptyEntries)) root = Path.Combine(root, Paths.Id(segment));
-        Store.Atomic(Path.Combine(root, "state.json"), Json.Encode(new { graph = graph.Id, nodePath, depth, state, remaining }));
-    }
+    private static Verdict? LastVerdict(GraphExecutionResult result) => result.NodeResults.LastOrDefault()?.Verdict;
+    private static void Publish(Dictionary<string, string> state, GraphNode node, Verdict? verdict, AgentResult? agent, bool? gateOk, int? exitCode) { state["node"] = node.Id; if (verdict is { } v) state["verdict"] = v.ToString(); if (gateOk is { } g) state["gateOk"] = g.ToString(); if (exitCode is { } code) state["exitCode"] = code.ToString(System.Globalization.CultureInfo.InvariantCulture); if (agent is null) return; state["summary"] = agent.Summary; state["handoff"] = agent.Handoff; state["coveredCriteria"] = Json.Encode(agent.CoveredCriteria); state["findings"] = Json.Encode(agent.Findings); }
+    private static void WriteState(Manifest manifest, SpecDefinition spec, GraphDefinition graph, string nodePath, Dictionary<string, string> state, int depth, decimal remaining) { var objective = manifest.Objectives?.FirstOrDefault(o => o.Specs.Contains(spec.Id, StringComparer.Ordinal)); var root = objective is null ? Path.Combine(manifest.Workspace, ".spec-engine", "graphs", Paths.Id(spec.Id)) : Path.Combine(manifest.Workspace, ".spec-engine", "objectives", Paths.Id(objective.Id), Paths.Id(spec.Id)); foreach (var segment in nodePath.Split('/', StringSplitOptions.RemoveEmptyEntries)) root = Path.Combine(root, Paths.Id(segment)); Store.Atomic(Path.Combine(root, "state.json"), Json.Encode(new { graph = graph.Id, nodePath, depth, state, remaining })); }
 }

@@ -93,9 +93,11 @@ public sealed class Engine(IAgentRunner agents, IVerifier verifier, ILocalDecisi
     {
         Validate(m);
         m = ManifestComposition.Resolve(m);
-        var store = new Store(m.Workspace); using var singleWriter = store.Lock();
         var spec = m.Specs.SingleOrDefault(s => s.Id == specId) ?? throw new InvalidOperationException("Spec não declarada no manifesto: " + specId);
         if (spec.Scope != scope) throw new InvalidOperationException("Scope explícito incompatível com a spec.");
+        var store = new Store(m.Workspace);
+        var objective = m.Objectives?.FirstOrDefault(o => o.Specs.Contains(spec.Id, StringComparer.Ordinal));
+        using var singleWriter = store.Lock(objective is null ? $"spec/{spec.Id}" : $"{objective.Id}/{spec.Id}");
         var manifestHash = ContractHash(m, spec);
         m = SpecProfilePolicy.For(m, spec.Id);
         foreach (var dep in spec.Dependencies)
