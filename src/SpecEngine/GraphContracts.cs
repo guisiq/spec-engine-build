@@ -9,7 +9,7 @@ public sealed record GraphNode(string Id, GraphNodeType Type, string? Role = nul
     [JsonIgnore] public string EffectiveRole => Role ?? RoleId ?? string.Empty;
     [JsonIgnore] public string? EffectiveSubgraph => TargetGraph ?? Subgraph;
 }
-public sealed record GraphDefinition(string Id, string RoleSet, string EntryNode, string[] TerminalNodes, GraphNode[] Nodes, GraphEdge[] Edges, int? MaxVisits = null, decimal? CreditBudget = null, LoopMiddlewareDefinition[]? Middleware = null, string[]? HashIgnore = null, int? MaxDepth = null, ParallelismDefinition? Parallelism = null);
+public sealed record GraphDefinition(string Id, string RoleSet, string EntryNode, string[] TerminalNodes, GraphNode[] Nodes, GraphEdge[] Edges, int? MaxVisits = null, decimal? CreditBudget = null, LoopMiddlewareDefinition[]? Middleware = null, string[]? HashIgnore = null, int? MaxDepth = null, ParallelismDefinition? Parallelism = null, string? WorkloadProfile = null, string? TaskFamily = null);
 public sealed record GraphEdge(string From, string To, int Priority = 0, EdgeGuard? Guard = null);
 public sealed record EdgeGuard(Verdict? Verdict = null, bool? GateOk = null, int? ExitCode = null, int? NodeVisits = null, decimal? RemainingCredits = null, int? OpenFindings = null);
 public sealed record GraphTransition(string From, string To, int Priority);

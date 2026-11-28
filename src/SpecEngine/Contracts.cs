@@ -10,7 +10,7 @@ public enum GateStage { Fast, Heavy }
 public sealed record CommandSpec(string Id, string FileName, string[] Arguments, int TimeoutSeconds = 120, bool Required = true, GateStage Stage = GateStage.Fast);
 public sealed record LoopMiddlewareDefinition(string Name, bool Enabled = true, decimal CreditFloor = 30, int MaxOutputChars = 32000, int HandoffMaxBytes = 16384, int HeartbeatTimeoutSeconds = 120, string[]? TargetPaths = null);
 public sealed record SpecDefinition(string Id, string Scope, string[] Dependencies, string[] Inputs, Criterion[] Criteria, string? Parent = null, string[]? WritableRoots = null);
-public sealed record ObjectiveDefinition(string Id, string Goal, string Graph, string[] Specs, decimal? CreditBudget = null, int? MaxWallSeconds = null, string? PostObjectiveGraph = null, int? MaxConsecutiveDiagnosticIterations = null);
+public sealed record ObjectiveDefinition(string Id, string Goal, string Graph, string[] Specs, decimal? CreditBudget = null, int? MaxWallSeconds = null, string? PostObjectiveGraph = null, int? MaxConsecutiveDiagnosticIterations = null, string? WorkloadProfile = null, string? TaskFamily = null, string? RunId = null);
 public sealed record GraphModule(string[]? Imports, RoleSetDefinition[]? RoleSets, GraphDefinition[]? Graphs, LoopMiddlewareDefinition[]? Middleware);
 public sealed record RoleSettings(Role Role, string Model, decimal? MaxAiCredits = null, bool Experimental = false, ModelStep[]? Escalation = null);
 public sealed record ModelStep(int AfterCalls, string Model, decimal? MaxAiCredits = null);
