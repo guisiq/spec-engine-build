@@ -1,0 +1,66 @@
+{
+  "workspace": ".",
+  "authorityFiles": ["plano.base.md", "protocolo.base.md"],
+  "specs": [{
+    "id": "PROJ-001-bootstrap",
+    "scope": "PROJ",
+    "dependencies": [],
+    "inputs": ["spec.base.md"],
+    "criteria": [{"id": "A1", "description": "O grafo e a solucao validam sem erros.", "verifyIds": ["solution"]}]
+  }],
+  "verification": [{"id": "solution", "fileName": "dotnet", "arguments": ["--version"], "timeoutSeconds": 120, "required": true, "stage": "Fast"}],
+  "writableRoots": ["lib", "analysis"],
+  "maxAttempts": 10,
+  "contextChars": 164000,
+  "agentTimeoutSeconds": 3600,
+  "model": "mai-code-2",
+  "creditBudget": 560,
+  "maxToolCalls": 400,
+  "roleSets": [{
+    "id": "default-v2",
+    "roles": [
+      {"id": "Implementer", "capabilities": ["Read", "Write", "Verify"], "allowedTools": ["files.list", "files.read", "files.write", "tools.search", "tools.describe", "orchestrator.describe", "traces.list", "traces.read", "traces.search"], "outputSchemaId": "agent-result-v3", "model": "mai-code-2"},
+      {"id": "Repairer", "capabilities": ["Read", "Write", "Verify"], "allowedTools": ["files.list", "files.read", "files.write", "tools.search", "tools.describe", "orchestrator.describe", "traces.list", "traces.read", "traces.search"], "outputSchemaId": "agent-result-v3", "model": "gemini-4-hydrogen"},
+      {"id": "Reviewer", "capabilities": ["Read", "Verify"], "allowedTools": ["files.list", "files.read", "tools.search", "tools.describe", "orchestrator.describe", "traces.list", "traces.read", "traces.search"], "outputSchemaId": "agent-result-v3", "model": "mai-code-2-flash"},
+      {"id": "Architect", "capabilities": ["Read", "Propose"], "allowedTools": ["files.list", "files.read", "tools.search", "tools.describe", "orchestrator.describe", "harness.list", "harness.read", "harness.frontier", "harness.compare"], "outputSchemaId": "agent-result-v3", "model": "gemini-4-carbon"},
+      {"id": "Analyst", "capabilities": ["Read", "Propose"], "allowedTools": ["files.list", "files.read", "tools.search", "tools.describe", "orchestrator.describe", "harness.list", "harness.read", "harness.frontier", "harness.compare"], "outputSchemaId": "agent-result-v3", "model": "gemini-4-argon"}
+    ]
+  }],
+  "graphs": [{
+    "id": "delivery-v2",
+    "roleSet": "default-v2",
+    "entryNode": "implement",
+    "terminalNodes": ["done"],
+    "nodes": [
+      {"id": "implement", "type": "Agent", "role": "Implementer"},
+      {"id": "verify", "type": "Gate", "verifyIds": ["solution"]},
+      {"id": "review", "type": "Agent", "role": "Reviewer"},
+      {"id": "final_verify", "type": "Gate", "verifyIds": ["solution"]},
+      {"id": "done", "type": "Decision"}
+    ],
+    "edges": [
+      {"from": "implement", "to": "verify", "priority": 10, "guard": {"verdict": "Pass"}},
+      {"from": "implement", "to": "implement", "priority": 0},
+      {"from": "verify", "to": "review", "priority": 10, "guard": {"gateOk": true}},
+      {"from": "verify", "to": "implement", "priority": 0},
+      {"from": "review", "to": "final_verify", "priority": 10, "guard": {"verdict": "Pass"}},
+      {"from": "review", "to": "implement", "priority": 0},
+      {"from": "final_verify", "to": "done", "priority": 10, "guard": {"gateOk": true}},
+      {"from": "final_verify", "to": "implement", "priority": 0}
+    ],
+    "maxVisits": 20
+  }],
+  "middleware": [
+    {"name": "credit-floor"}, {"name": "minimal-prompt"}, {"name": "tool-compaction"},
+    {"name": "invariant-verifier"}, {"name": "cooperative-deadline"}, {"name": "clean-worktree"}
+  ],
+  "objectives": [{"id": "bootstrap-objective", "goal": "Validar a migracao e entregar a funcionalidade base.", "graph": "delivery-v2", "specs": ["PROJ-001-bootstrap"], "workloadProfile": "repository-maintenance", "taskFamily": "migration"}],
+  "parallelism": {"maxConcurrency": 1, "isolationMode": "DisjointRoots", "failFast": true},
+  "metaPolicy": {
+    "enabled": true,
+    "mutableSurfaces": ["lib", "analysis"],
+    "humanApprovalRequiredFor": ["ScaleUp", "rollback"],
+    "minimumComparableRuns": 3,
+    "maximumCandidateCredits": 120
+  }
+}

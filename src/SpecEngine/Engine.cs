@@ -79,6 +79,16 @@ public sealed class Engine(IAgentRunner agents, IVerifier verifier, ILocalDecisi
         return Identity.Text(Json.Encode(new { m.AuthorityFiles, Verification = verification, m.WritableRoots, m.HandoffHeadings, m.HashIgnore, spec, PolicyVersion }));
     }
 
+    /// <summary>Checks the current contract or the pre-H2 v3 format when new policy fields retain legacy semantics.</summary>
+    public static bool MatchesContractHash(Manifest m, SpecDefinition spec, string recordedHash)
+    {
+        if (recordedHash == ContractHash(m, spec)) return true;
+        if (PolicyVersion != "engine-policy-v3" || m.HashIgnore is { Length: > 0 } || m.Verification.Any(v => v.Stage != GateStage.Fast)) return false;
+        var verification = m.Verification.Select(v => new { v.Id, v.FileName, v.Arguments, v.TimeoutSeconds, v.Required }).ToArray();
+        var legacyHash = Identity.Text(Json.Encode(new { m.AuthorityFiles, Verification = verification, m.WritableRoots, m.HandoffHeadings, spec, PolicyVersion }));
+        return recordedHash == legacyHash;
+    }
+
     public const string PolicyVersion = "engine-policy-v3";
     private static readonly Phase[] Interruptible = [Phase.Implementing, Phase.Verifying, Phase.Reviewing, Phase.FinalVerification];
     private static string[] ContentExclusions(Manifest manifest)
@@ -104,18 +114,28 @@ public sealed class Engine(IAgentRunner agents, IVerifier verifier, ILocalDecisi
         {
             if (ExternalGate.Find(m, dep) is { } external) { ExternalGate.Check(m, external); continue; }
             var state = store.Read<RunState>(dep, "state.json"); var done = store.Read<Completion>(dep, "done.json");
+            var dependency = m.Specs.Single(s => s.Id == dep);
             var handoff = Path.Combine(store.SpecDir(dep), "handoff.md");
-            if (state?.Phase != Phase.Done || done is null || done.ManifestHash != ContractHash(m, m.Specs.Single(s => s.Id == dep)) || !File.Exists(handoff) || done.HandoffHash != Identity.FileHash(handoff))
+            if (state?.Phase != Phase.Done || done is null || !File.Exists(handoff) || done.HandoffHash != Identity.FileHash(handoff) || !MatchesContractHash(m, dependency, done.ManifestHash))
                 throw new InvalidOperationException("Dependência não concluída ou prova inválida: " + dep);
+            RecordLegacyCompletion(dependency, done);
         }
         var old = store.Read<RunState>(spec.Id, "state.json");
         if (old?.PendingSplit is not null) throw new InvalidOperationException("Divisão proposta pendente: aprove com approve-split ou descarte com discard-split antes de executar " + spec.Id);
         if (old?.Phase == Phase.Done)
         {
             var done = store.Read<Completion>(spec.Id, "done.json"); var handoff = Path.Combine(store.SpecDir(spec.Id), "handoff.md");
-            if (done is null || done.ManifestHash != manifestHash || done.ContentHash != Identity.Workspace(m.Workspace, ContentExclusions(m)) || !File.Exists(handoff) || done.HandoffHash != Identity.FileHash(handoff))
+            if (done is null || done.ContentHash != Identity.Workspace(m.Workspace, ContentExclusions(m)) || !File.Exists(handoff) || done.HandoffHash != Identity.FileHash(handoff) || !MatchesContractHash(m, spec, done.ManifestHash))
                 throw new InvalidOperationException("Conclusão antiga não corresponde ao conteúdo atual; requer nova revisão explícita.");
+            RecordLegacyCompletion(spec, done);
             return old;
+        }
+        void RecordLegacyCompletion(SpecDefinition completedSpec, Completion proof)
+        {
+            var currentHash = ContractHash(m, completedSpec);
+            if (proof.ManifestHash == currentHash) return;
+            store.Event(Guid.NewGuid().ToString("N"), "LegacyCompletionContractAccepted", new { completedSpec.Id, proof.ManifestHash, currentHash, format = "pre-h2-engine-policy-v3" }, completedSpec.Id);
+            Log?.Invoke($"{completedSpec.Id}: prova validada no formato legado compatível; comprovante original preservado.");
         }
         using var activity = Telemetry.Source.StartActivity("spec.run"); activity?.SetTag("spec", spec.Id);
         var memory = new MemoryCatalog(store, m.Workspace); var ledger = new TaskLedger(store, spec);

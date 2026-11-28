@@ -7,7 +7,7 @@ public sealed class InvariantVerifierMiddleware(LoopMiddlewareDefinition definit
  public Task OnAfterNodeAsync(LoopContext c, CancellationToken ct)
  {
   if (c.Node.Type != GraphNodeType.Agent || c.AgentResult is not { } result) return Task.CompletedTask;
-  try { Validate(c.Workspace, c.Spec, result, c.Manifest.HandoffHeadings); }
+  try { Validate(c.Workspace, c.Spec, result, c.Manifest.HandoffHeadings, c.Role?.OutputSchemaId, c.Manifest, c.Graph); }
   catch (InvalidDataException ex)
   {
    var finding = new Finding("middleware-invariant-" + Identity.Text(ex.Message)[..12], c.Spec.Criteria[0].Id, ex.Message, c.Node.Id);
@@ -16,15 +16,23 @@ public sealed class InvariantVerifierMiddleware(LoopMiddlewareDefinition definit
   }
   return Task.CompletedTask;
  }
- public void Validate(string workspace, SpecDefinition spec, AgentResult result, string[]? headings = null)
+ public void Validate(string workspace, SpecDefinition spec, AgentResult result, string[]? headings = null, string? outputSchemaId = "agent-result-v3", Manifest? manifest = null, GraphDefinition? graph = null)
  {
   var valid = spec.Criteria.Select(c => c.Id).ToHashSet(StringComparer.Ordinal);
   if (result.CoveredCriteria.Any(id => !valid.Contains(id)) || result.CoveredCriteria.Distinct(StringComparer.Ordinal).Count() != result.CoveredCriteria.Length)
    throw new InvalidDataException("coveredCriteria contem criterios desconhecidos ou duplicados.");
-  if (result.Verdict == Verdict.Pass && spec.Criteria.Any(c => !result.CoveredCriteria.Contains(c.Id))) throw new InvalidDataException("Pass exige cobertura de todos os criterios.");
   if (result.Findings.Any(f => !valid.Contains(f.CriterionId))) throw new InvalidDataException("Finding referencia criterionId inexistente.");
   if (System.Text.Encoding.UTF8.GetByteCount(result.Handoff) > definition.HandoffMaxBytes) throw new InvalidDataException("Handoff excede o limite configurado.");
-  Engine.ValidateHandoff(result.Handoff, headings);
+  var schemaId = outputSchemaId ?? "agent-result-v3";
+  if (schemaId != "agent-result-v3")
+  {
+   OutputSchemaRegistry.Validate(schemaId, result.Handoff, workspace, manifest, graph, spec);
+  }
+  else
+  {
+   if (result.Verdict == Verdict.Pass && spec.Criteria.Any(c => !result.CoveredCriteria.Contains(c.Id))) throw new InvalidDataException("Pass exige cobertura de todos os criterios.");
+   Engine.ValidateHandoff(result.Handoff, headings);
+  }
   foreach (var source in (result.Memories ?? []).SelectMany(m => m.Sources)) ValidateSource(workspace, source);
   foreach (var finding in result.Findings) ValidateEvidence(workspace, finding.Evidence);
  }
@@ -105,7 +113,7 @@ public sealed class GateHeartbeatMonitor
   var progress = Path.Combine(workspace, "progress.json");
   if (File.Exists(progress) && now - File.GetLastWriteTimeUtc(progress) <= TimeSpan.FromSeconds(timeoutSeconds)) return GateHeartbeatState.Active;
   var matches = System.Text.RegularExpressions.Regex.Matches(result.Output, @"\[PROGRESSO\]\s*(?<n>\d+)\s*/\s*(?<m>\d+)");
-  if (matches.Count > 0)
+  if (matches.Count != 0)
   {
    var last = matches[matches.Count - 1];
    if (int.TryParse(last.Groups["n"].Value, out var n) && int.TryParse(last.Groups["m"].Value, out var m) && m > 0 && n >= 0 && n <= m) return GateHeartbeatState.Active;

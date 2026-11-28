@@ -1,120 +1,60 @@
 using System.Text;
 using System.Text.RegularExpressions;
-
 namespace ReportServer;
-
-/// <summary>Conteudo de um arquivo de telemetria no instante da leitura.</summary>
 public sealed record ReportFileResponse(string Path, string Text, long LastModified);
-/// <summary>Arquivos do projeto e das sessoes associados ao painel local.</summary>
-public sealed record ReportSnapshotResponse(
-    DateTimeOffset ReadAt, IReadOnlyList<ReportFileResponse> Workspace, IReadOnlyList<ReportFileResponse> Sessions);
-
-public interface IReportFiles
-{
-    Task<ReportSnapshotResponse> ReadAsync(CancellationToken cancellationToken);
-}
-
+public sealed record ReportSnapshotResponse(DateTimeOffset ReadAt, IReadOnlyList<ReportFileResponse> Workspace, IReadOnlyList<ReportFileResponse> Sessions);
+public interface IReportFiles { Task<ReportSnapshotResponse> ReadAsync(CancellationToken cancellationToken); }
 public sealed partial class ReportFiles(string workspace, string? sessions) : IReportFiles
 {
-    private readonly SemaphoreSlim _readLock = new(1, 1);
-    private readonly Dictionary<string, (long Stamp, long Size, ReportFileResponse File)> _cache = new();
-
-    public async Task<ReportSnapshotResponse> ReadAsync(CancellationToken cancellationToken)
-    {
-        await _readLock.WaitAsync(cancellationToken);
-        try
-        {
-            var project = new List<ReportFileResponse>();
-            var sessionFiles = new List<ReportFileResponse>();
-            var executions = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            await Add(workspace, ".spec-engine/journal.jsonl", project, cancellationToken);
-            foreach (var spec in Directories(Path.Combine(workspace, ".spec-engine", "specs")))
-            {
-                var statePath = Path.GetRelativePath(workspace, Path.Combine(spec, "state.json"));
-                var state = await Read(workspace, statePath, cancellationToken);
-                project.Add(state ?? new ReportFileResponse(statePath.Replace('\\', '/'), "null", 0));
-                await Add(workspace, Path.GetRelativePath(workspace, Path.Combine(spec, "credits.jsonl")), project, cancellationToken);
-                foreach (var run in Directories(Path.Combine(spec, "runs")))
-                {
-                    executions.Add(Path.GetFileName(run));
-                    foreach (var name in new[] { "envelope.json", "verification.json" })
-                        await Add(workspace, Path.GetRelativePath(workspace, Path.Combine(run, name)), project, cancellationToken);
-                }
-            }
-            foreach (var research in Directories(Path.Combine(workspace, "research")))
-            {
-                var runs = Path.Combine(research, "runs");
-                foreach (var name in new[] { "gate-events.jsonl", "registry.jsonl" })
-                    await Add(workspace, Path.GetRelativePath(workspace, Path.Combine(runs, name)), project, cancellationToken);
-                foreach (var experiment in Directories(runs))
-                foreach (var run in Directories(experiment))
-                {
-                    foreach (var name in new[] { "stdout.log", "progress.json", "result.json" })
-                        await Add(workspace, Path.GetRelativePath(workspace, Path.Combine(run, name)), project, cancellationToken);
-                }
-            }
-            if (sessions is not null)
-            {
-                foreach (var session in Directories(sessions))
-                {
-                    var yaml = await Read(sessions, Path.Combine(Path.GetFileName(session), "workspace.yaml"), cancellationToken);
-                    if (yaml is null) continue;
-                    var cwd = CwdPattern().Match(yaml.Text);
-                    if (!cwd.Success || !executions.Contains(cwd.Groups[1].Value.Trim())) continue;
-                    sessionFiles.Add(yaml);
-                    await Add(sessions, Path.Combine(Path.GetFileName(session), "events.jsonl"), sessionFiles, cancellationToken);
-                }
-            }
-            return new(DateTimeOffset.UtcNow, project, sessionFiles);
-        }
-        finally { _readLock.Release(); }
-    }
-
-    private static IEnumerable<string> Directories(string path) => Directory.Exists(path)
-        ? Directory.EnumerateDirectories(path).Where(directory =>
-            (File.GetAttributes(directory) & FileAttributes.ReparsePoint) == 0)
-        : [];
-
-    private async Task Add(string root, string relative, List<ReportFileResponse> output, CancellationToken cancellationToken)
-    {
-        var file = await Read(root, relative, cancellationToken);
-        if (file is not null) output.Add(file);
-    }
-
-    private async Task<ReportFileResponse?> Read(string root, string relative, CancellationToken cancellationToken)
-    {
-        var full = Path.GetFullPath(Path.Combine(root, relative));
-        var check = root;
-        foreach (var part in Path.GetRelativePath(root, full).Split(Path.DirectorySeparatorChar))
-        {
-            if (part == "..") throw new IOException("Caminho fora da raiz configurada.");
-            check = Path.Combine(check, part);
-            if (!Path.Exists(check)) return null;
-            if ((File.GetAttributes(check) & FileAttributes.ReparsePoint) != 0)
-                throw new IOException("Links de arquivos nao sao permitidos no relatorio.");
-        }
-        var info = new FileInfo(full);
-        var stamp = info.LastWriteTimeUtc.Ticks;
-        if (_cache.TryGetValue(full, out var cached) && cached.Stamp == stamp && cached.Size == info.Length)
-            return cached.File;
-        string text;
-        if (info.Name == "result.json") text = "{}";
-        else
-        {
-            await using var stream = new FileStream(full, FileMode.Open, FileAccess.Read,
-                FileShare.ReadWrite | FileShare.Delete, 65536, FileOptions.Asynchronous | FileOptions.SequentialScan);
-            var tail = info.Name == "stdout.log" && stream.Length > 6000;
-            if (tail) stream.Seek(-6000, SeekOrigin.End);
-            using var reader = new StreamReader(stream, Encoding.UTF8);
-            text = await reader.ReadToEndAsync(cancellationToken);
-            if (tail) text = "...\n" + text[(text.IndexOf('\n') + 1)..];
-        }
-        var result = new ReportFileResponse(relative.Replace('\\', '/'), text,
-            new DateTimeOffset(info.LastWriteTimeUtc).ToUnixTimeMilliseconds());
-        _cache[full] = (stamp, info.Length, result);
-        return result;
-    }
-
-    [GeneratedRegex(@"^cwd:.*[\\/]\.spec-engine[\\/]runtime[\\/]([^\\/\r\n""']+)", RegexOptions.Multiline | RegexOptions.IgnoreCase)]
-    private static partial Regex CwdPattern();
+ private readonly SemaphoreSlim _readLock = new(1, 1);
+ private readonly Dictionary<string, (long Stamp, long Size, ReportFileResponse File)> _cache = new(StringComparer.OrdinalIgnoreCase);
+ public async Task<ReportSnapshotResponse> ReadAsync(CancellationToken cancellationToken)
+ {
+  await _readLock.WaitAsync(cancellationToken);
+  try
+  {
+   var project = new List<ReportFileResponse>(); var sessionFiles = new List<ReportFileResponse>(); var executions = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+   foreach (var name in new[] { ".spec-engine/journal.jsonl", ".spec-engine/control-audit.jsonl", ".spec-engine/loop.json", ".spec-engine/owned-writes.json", ".spec-engine/authority-amendments.jsonl" }) await Add(workspace, name, project, cancellationToken);
+   foreach (var name in new[] { "archive.jsonl", "active.json", "rollbacks.jsonl" }) await Add(workspace, Path.Combine(".spec-engine", "harness-archive", name), project, cancellationToken);
+   foreach (var snapshot in Files(Path.Combine(workspace, ".spec-engine", "harness-archive", "snapshots"), "*.json")) await Add(workspace, Path.GetRelativePath(workspace, snapshot), project, cancellationToken);
+   foreach (var trace in RecursiveFiles(Path.Combine(workspace, ".spec-engine", "traces"))) if (trace.EndsWith(".json", StringComparison.OrdinalIgnoreCase) || trace.EndsWith(".jsonl", StringComparison.OrdinalIgnoreCase)) await Add(workspace, Path.GetRelativePath(workspace, trace), project, cancellationToken);
+   foreach (var spec in Directories(Path.Combine(workspace, ".spec-engine", "specs")))
+   {
+    var statePath = Path.GetRelativePath(workspace, Path.Combine(spec, "state.json")); project.Add(await Read(workspace, statePath, cancellationToken) ?? new(statePath.Replace('\\', '/'), "null", 0));
+    foreach (var name in new[] { "credits.jsonl", "progress.jsonl", "split-proposal.json", "authority-amendments.jsonl", "pending-approvals.jsonl", "commits.json" }) await Add(workspace, Path.GetRelativePath(workspace, Path.Combine(spec, name)), project, cancellationToken);
+    foreach (var run in Directories(Path.Combine(spec, "runs"))) { executions.Add(Path.GetFileName(run)); foreach (var name in new[] { "envelope.json", "verification.json", "result.json" }) await Add(workspace, Path.GetRelativePath(workspace, Path.Combine(run, name)), project, cancellationToken); }
+   }
+   foreach (var research in Directories(Path.Combine(workspace, "research")))
+   {
+    var runs = Path.Combine(research, "runs"); foreach (var name in new[] { "gate-events.jsonl", "registry.jsonl" }) await Add(workspace, Path.GetRelativePath(workspace, Path.Combine(runs, name)), project, cancellationToken);
+    foreach (var experiment in Directories(runs)) foreach (var run in Directories(experiment)) foreach (var name in new[] { "stdout.log", "progress.json", "result.json" }) await Add(workspace, Path.GetRelativePath(workspace, Path.Combine(run, name)), project, cancellationToken);
+   }
+   if (sessions is not null) foreach (var session in Directories(sessions))
+   {
+    var yaml = await Read(sessions, Path.Combine(Path.GetFileName(session), "workspace.yaml"), cancellationToken); if (yaml is null) continue;
+    var cwd = CwdPattern().Match(yaml.Text); if (!cwd.Success || !executions.Contains(cwd.Groups[1].Value.Trim())) continue;
+    sessionFiles.Add(yaml); await Add(sessions, Path.Combine(Path.GetFileName(session), "events.jsonl"), sessionFiles, cancellationToken);
+   }
+   return new(DateTimeOffset.UtcNow, project, sessionFiles);
+  }
+  finally { _readLock.Release(); }
+ }
+ private static IEnumerable<string> Directories(string path) => Directory.Exists(path) ? Directory.EnumerateDirectories(path).Where(directory => (File.GetAttributes(directory) & FileAttributes.ReparsePoint) == 0) : [];
+ private static IEnumerable<string> Files(string path, string pattern) => Directory.Exists(path) ? Directory.EnumerateFiles(path, pattern).Where(file => (File.GetAttributes(file) & FileAttributes.ReparsePoint) == 0) : [];
+ private static IEnumerable<string> RecursiveFiles(string path)
+ {
+  if (!Directory.Exists(path)) yield break; var pending = new Stack<string>(); pending.Push(path);
+  while (pending.Count != 0) { var directory = pending.Pop(); foreach (var file in Files(directory, "*")) yield return file; foreach (var child in Directories(directory)) pending.Push(child); }
+ }
+ private async Task Add(string root, string relative, List<ReportFileResponse> output, CancellationToken cancellationToken) { var file = await Read(root, relative, cancellationToken); if (file is not null) output.Add(file); }
+ private async Task<ReportFileResponse?> Read(string root, string relative, CancellationToken cancellationToken)
+ {
+  var full = Path.GetFullPath(Path.Combine(root, relative)); var check = root;
+  foreach (var part in Path.GetRelativePath(root, full).Split(Path.DirectorySeparatorChar)) { if (part == "..") throw new IOException("Caminho fora da raiz configurada."); check = Path.Combine(check, part); if (!Path.Exists(check)) return null; if ((File.GetAttributes(check) & FileAttributes.ReparsePoint) != 0) throw new IOException("Links de arquivos nao sao permitidos no relatorio."); }
+  var info = new FileInfo(full); var stamp = info.LastWriteTimeUtc.Ticks; if (_cache.TryGetValue(full, out var cached) && cached.Stamp == stamp && cached.Size == info.Length) return cached.File;
+  string text; if (info.Name == "result.json") text = "{}";
+  else { await using var stream = new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 65536, FileOptions.Asynchronous | FileOptions.SequentialScan); var tail = info.Name == "stdout.log" && stream.Length > 6000; if (tail) stream.Seek(-6000, SeekOrigin.End); using var reader = new StreamReader(stream, Encoding.UTF8); text = await reader.ReadToEndAsync(cancellationToken); if (tail) text = "...\n" + text[(text.IndexOf('\n') + 1)..]; }
+  var result = new ReportFileResponse(relative.Replace('\\', '/'), text, new DateTimeOffset(info.LastWriteTimeUtc).ToUnixTimeMilliseconds()); _cache[full] = (stamp, info.Length, result); return result;
+ }
+ [GeneratedRegex(@"^cwd:.*[\\/]\.spec-engine[\\/]runtime[\\/]([^\\/\r\n]+)", RegexOptions.Multiline | RegexOptions.IgnoreCase)] private static partial Regex CwdPattern();
 }

@@ -22,7 +22,7 @@ Este documento serve como modelo de autoridade operacional (`protocolo.md`) para
 Os agentes **não** executam `dotnet build`, `dotnet test` ou experimentos diretamente em terminal livre:
 
 1. **Verificação automática pelos Gates:** Após cada `engine_submit` com `verdict: Pass`, o SpecEngine executa os comandos de `verification` definidos no `manifest.json`.
-2. **Inspeção de falhas:** A saída dos gates fica disponível via `engine_call verify.last`. Os artefatos produzidos em `runs/` podem ser lidos via `files.read`.
+2. **Inspeção de falhas:** A saída dos gates fica disponível via `verify_last`. Os artefatos produzidos em `runs/` podem ser lidos via `files_read`.
 3. **Scripts diagnósticos isolados (`engine_script`):** Disponível para diagnósticos rápidos e composição de ferramentas (`Diagnostic` ou `ToolComposition`) em contêiner Docker sem rede, raiz somente leitura, limite de 120 s / 1 GB / 2 CPUs. Lê arquivos do workspace via protocolo `TOOL {"name":"files.read",...}` em `stdout`/`stdin` e grava `/output/result.json`.
 
 ## 3. Contrato de Experimentos, Cache e Retomada

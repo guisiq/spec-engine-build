@@ -153,6 +153,17 @@ títulos ausentes. A conclusão usa o handoff do implementador/reparador, não
 o do revisor. `handoffHeadings` participa do hash do contrato: conclusões
 anteriores à mudança de contrato precisam de nova revisão explícita.
 
+### Compatibilidade das provas de conclusão
+
+Provas do formato pré-H2 de `engine-policy-v3` são aceitas sem reescrever
+`done.json` quando o hash original pode ser reconstruído exatamente, todos
+os gates continuam com `stage: Fast` e `hashIgnore` está omitido, nulo ou vazio.
+A reconstrução usa a lista completa de verificações e seus campos antigos.
+Mudanças reais no contrato ou no handoff continuam invalidando a prova;
+ao consultar uma spec já concluída, o hash de conteúdo também é verificado.
+O journal registra `LegacyCompletionContractAccepted` e o CLI informa a
+compatibilidade. Novas conclusões continuam usando o formato atual do hash.
+
 ### Escalada de modelo por papel
 
 `roles[].escalation` recebe uma lista `[{ "afterCalls": N, "model": "...", "maxAiCredits"?: X }]`

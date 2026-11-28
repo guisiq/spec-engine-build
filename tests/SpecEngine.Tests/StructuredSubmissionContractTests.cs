@@ -1,0 +1,22 @@
+using System.Text.Json;
+using SpecEngine;
+using Xunit;
+namespace SpecEngine.Tests;
+public sealed class StructuredSubmissionContractTests
+{
+ private static JsonElement E(string json)=>JsonSerializer.Deserialize<JsonElement>(json);
+ [Fact] public void TypedSubmissionAcceptsValidPayloadAndRejectsControlledFields()
+ {
+  using var f=new Fixture();var spec=f.Manifest.Specs[0];var valid=Json.Encode(new AgentSubmission(Verdict.Pass,"ok",["C1"],[],"implementado"));var result=AgentSubmission.Parse(E(valid),spec,Role.Implementer);Assert.Equal(Verdict.Pass,result.Verdict);Assert.Null(result.Usage);
+  Assert.Throws<InvalidDataException>(()=>AgentSubmission.Parse(E("{\"verdict\":\"Pass\",\"summary\":\"ok\",\"coveredCriteria\":[\"C1\"],\"findings\":[],\"handoff\":\"ok\",\"usage\":{\"aiCredits\":999}}"),spec,Role.Implementer));
+  Assert.Throws<InvalidDataException>(()=>AgentSubmission.Parse(E("{\"verdict\":\"Pass\",\"summary\":\"ok\",\"coveredCriteria\":[\"C1\"],\"findings\":[],\"handoff\":\"ok\",\"executionId\":\"inventado\"}"),spec,Role.Implementer));
+ }
+ [Fact] public void TypedSubmissionRejectsUnknownCriterionFindingsAndMissingRequiredFields()
+ {
+  using var f=new Fixture();var spec=f.Manifest.Specs[0];Assert.Throws<InvalidDataException>(()=>AgentSubmission.Parse(E("{\"verdict\":\"Pass\",\"summary\":\"ok\",\"coveredCriteria\":[\"X\"],\"findings\":[],\"handoff\":\"ok\"}"),spec,Role.Implementer));Assert.Throws<InvalidDataException>(()=>AgentSubmission.Parse(E("{\"verdict\":\"Repair\",\"summary\":\"ok\",\"coveredCriteria\":[],\"findings\":[{\"id\":\"f\",\"criterionId\":\"X\",\"description\":\"x\",\"evidence\":\"y\"}],\"handoff\":\"ok\"}"),spec,Role.Implementer));Assert.Throws<InvalidDataException>(()=>AgentSubmission.Parse(E("{\"verdict\":\"Pass\",\"summary\":\"ok\",\"coveredCriteria\":[\"C1\"],\"handoff\":\"ok\"}"),spec,Role.Implementer));
+ }
+ [Fact] public async Task StructuredObjectsAndArraysReachDecisionBrokerIntact()
+ {
+  using var f=new Fixture();var broker=new ToolBroker(f.Manifest,f.Manifest.Specs[0],Role.Implementer,new Store(f.Root),"array",new RuleDecisionEngine());var args=JsonSerializer.SerializeToElement(new{state="estado\n{\"x\":1}",questions=new[]{new{name="q1",kind="Binary",question="É seguro?",options=new[]{"sim","não"}}},contextRefs=new[]{"src/a"},policyVersion="v1"});var result=Json.Decode<JsonElement>(await broker.CallStructuredAsync("decision.batch",args,default));Assert.Single(result.EnumerateArray());
+ }
+}

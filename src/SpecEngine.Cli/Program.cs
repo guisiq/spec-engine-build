@@ -5,6 +5,7 @@ using var shutdown = new CancellationTokenSource();
 Console.CancelKeyPress += (_, e) => { e.Cancel = true; shutdown.Cancel(); };
 try
 {
+    if (await HarnessMigrationCli.TryRunAsync(args, shutdown.Token)) return Environment.ExitCode;
     if (args.Length == 0) { Help(); return 0; }
     switch (args[0])
     {
@@ -150,7 +151,7 @@ try
         {
             var st = store.Read<RunState>(s.Id, "state.json");
             var budget = SpecProfilePolicy.For(manifest, s.Id).CreditBudget;
-            Console.Error.WriteLine($"  {s.Id,-45} {st?.Phase.ToString() ?? "Pending",-17} tentativas {st?.Attempts ?? 0,2}  análises {st?.AnalystRuns ?? 0}/{manifest.MaxAnalystRuns}  créditos {CreditLedger.Spent(store, s.Id),8:0.##}/{budget?.ToString("0.##") ?? "-"}");
+            Console.Error.WriteLine($"  {s.Id,-45} {st?.Phase.ToString() ?? "Pending",-17} tentativas {st?.Attempts ?? 0,2} análises {st?.AnalystRuns ?? 0}/{manifest.MaxAnalystRuns} créditos {CreditLedger.Spent(store, s.Id),8:0.##}/{budget?.ToString("0.##") ?? "-"}");
         }
         await using var decisions = await DecisionBackend.CreateAsync(manifest, Option(args, "--decisions"), args.Contains("--no-local-decision"), shutdown.Token);
         var engine = new Engine(new CopilotRunner(manifest, !args.Contains("--no-web")), new ProcessVerifier(), decisions?.Engine) { Log = args.Contains("--quiet") ? null : line => Console.Error.WriteLine(line) };
@@ -197,6 +198,10 @@ static Manifest Overrides(Manifest manifest, string[] args)
 }
 static void Help() => Console.WriteLine("""
 SpecEngine
+  graph-validate <manifest.json>
+  run-objective <manifest.json> <objective-id> [--no-web]
+  harness-archive <manifest.json> [list|frontier|rollback <hash>]
+  reconcile-writes <manifest.json> <spec-id>
   validate <manifest.json>
   status <manifest.json>
   run <manifest.json> <spec-id> <scope> [--no-web] [--decisions rules|http://127.0.0.1:PORT/decide] [--no-local-decision]
@@ -229,9 +234,7 @@ SpecEngine
 Cada run executa exatamente uma spec. Autentique o Copilot CLI previamente.
 """);
 
-/// <summary>
-/// Local typed-decision backend for the decision.* broker tools (plan §16). Never an agent role: agents keep running on the Copilot SDK.
-/// </summary>
+/// <summary>Local typed-decision backend for the decision.* broker tools. Never an agent role.</summary>
 sealed class DecisionBackend : IAsyncDisposable
 {
     private readonly IDisposable? client;

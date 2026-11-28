@@ -1,0 +1,27 @@
+{
+  "roleSets": [
+    {
+      "id": "harness-optimization-roles-v1",
+      "roles": [
+        {
+          "id": "HarnessOptimizer",
+          "capabilities": ["Read", "Propose", "Meta"],
+          "allowedTools": [
+            "traces.list",
+            "traces.read",
+            "traces.search",
+            "harness.list",
+            "harness.read",
+            "harness.frontier",
+            "harness.compare"
+          ],
+          "outputSchemaId": "harness-optimization-proposal-v1",
+          "model": "mai-code-2",
+          "maxAiCredits": 40,
+          "experimental": false,
+          "promptTemplateRef": "templates/orchestrator/roles/harness-optimizer-prompt.md"
+        }
+      ]
+    }
+  ]
+}

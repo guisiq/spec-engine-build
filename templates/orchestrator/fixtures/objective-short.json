@@ -1,0 +1,1 @@
+{"workloadProfile":"repository-maintenance","taskFamily":"repair","observedRuns":[{"runId":"short-1","passRate":0.9,"creditsSpent":100,"wallSeconds":40,"retries":1,"gateFailures":0}],"expectedFutureRuns":0,"expectedBenefitCreditsPerRun":0,"estimatedAnalysisCredits":30,"estimatedProbeCredits":15,"estimatedReviewCredits":10,"uncertaintyMargin":0.25}

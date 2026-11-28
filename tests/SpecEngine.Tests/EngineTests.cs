@@ -28,6 +28,77 @@ public class EngineTests
         File.WriteAllText(Path.Combine(f.Root, "src", "new.cs"), "changed");
         await Assert.ThrowsAsync<InvalidOperationException>(() => new Engine(runner, new FakeVerifier()).RunAsync(f.Manifest, "001", "V1", default));
     }
+    [Fact] public async Task LegacyCompletionAllowsUnchangedSpecAndDependencyWithoutRewritingProof()
+    {
+        using var f = new Fixture();
+        var first = f.Manifest.Specs[0];
+        var m = f.Manifest with
+        {
+            Specs = [first, first with { Id = "002", Dependencies = ["001"] }],
+            Verification = [.. f.Manifest.Verification, new("optional", "dotnet", ["--info"], Required: false)]
+        };
+        var store = new Store(f.Root); var proof = WriteLegacyCompletion(store, m);
+        var proofPath = Path.Combine(store.SpecDir(first.Id), "done.json"); var original = File.ReadAllText(proofPath);
+        var roles = new List<Role>(); var logs = new List<string>();
+        var runner = new FakeRunner((r, _) => { roles.Add(r.Role); return Task.FromResult(Pass); });
+        var engine = new Engine(runner, new FakeVerifier()) { Log = logs.Add };
+        Assert.Equal(Phase.Done, (await engine.RunAsync(m, first.Id, first.Scope, default)).Phase);
+        Assert.Empty(roles);
+        Assert.Equal(Phase.Done, (await engine.RunAsync(m, "002", first.Scope, default)).Phase);
+        Assert.Equal(new[] { Role.Implementer, Role.Reviewer }, roles);
+        Assert.Equal(original, File.ReadAllText(proofPath));
+        Assert.Equal(proof, store.Read<Completion>(first.Id, "done.json"));
+        Assert.Equal(Engine.ContractHash(m, m.Specs[1]), store.Read<Completion>("002", "done.json")!.ManifestHash);
+        Assert.Contains(store.Journal(), entry => entry.Kind == "LegacyCompletionContractAccepted" && entry.SpecId == first.Id);
+        Assert.Contains(logs, line => line.Contains("formato legado", StringComparison.Ordinal));
+    }
+    [Theory]
+    [InlineData("stage")]
+    [InlineData("hash-ignore")]
+    [InlineData("gate")]
+    [InlineData("spec")]
+    [InlineData("handoff")]
+    [InlineData("content")]
+    [InlineData("policy")]
+    public async Task LegacyCompletionRejectsChangedSemanticsOrTamperedEvidence(string change)
+    {
+        using var f = new Fixture();
+        var first = f.Manifest.Specs[0];
+        var m = f.Manifest with
+        {
+            Specs = [first, first with { Id = "002", Dependencies = ["001"] }],
+            Verification = [.. f.Manifest.Verification, new("optional", "dotnet", ["--info"], Required: false)]
+        };
+        var store = new Store(f.Root);
+        var proof = WriteLegacyCompletion(store, m, change == "policy" ? "engine-policy-v2" : Engine.PolicyVersion);
+        m = change switch
+        {
+            "stage" => m with { Verification = m.Verification.Select(v => v.Id == "optional" ? v with { Stage = GateStage.Heavy } : v).ToArray() },
+            "hash-ignore" => m with { HashIgnore = ["src/ignored.cs"] },
+            "gate" => m with { Verification = [m.Verification[0] with { Arguments = ["--info"] }, m.Verification[1]] },
+            "spec" => m with { Specs = [first with { Criteria = [first.Criteria[0] with { Description = "Changed" }] }, m.Specs[1]] },
+            _ => m
+        };
+        if (change == "handoff") File.WriteAllText(Path.Combine(store.SpecDir(first.Id), "handoff.md"), "tampered");
+        if (change == "content") File.WriteAllText(Path.Combine(f.Root, "src", "new.cs"), "changed");
+        var calls = 0;
+        var engine = new Engine(new FakeRunner((_, _) => { calls++; return Task.FromResult(Pass); }), new FakeVerifier());
+        await Assert.ThrowsAsync<InvalidOperationException>(() => engine.RunAsync(m, change == "content" ? first.Id : "002", first.Scope, default));
+        Assert.Equal(0, calls);
+        Assert.Equal(proof, store.Read<Completion>(first.Id, "done.json"));
+        Assert.DoesNotContain(store.Journal(), entry => entry.Kind == "LegacyCompletionContractAccepted");
+    }
+    private static Completion WriteLegacyCompletion(Store store, Manifest m, string policyVersion = Engine.PolicyVersion)
+    {
+        var spec = m.Specs[0];
+        var verification = m.Verification.Select(v => new { v.Id, v.FileName, v.Arguments, v.TimeoutSeconds, v.Required }).ToArray();
+        var hash = Identity.Text(Json.Encode(new { m.AuthorityFiles, Verification = verification, m.WritableRoots, m.HandoffHeadings, spec, PolicyVersion = policyVersion }));
+        var handoff = Path.Combine(store.SpecDir(spec.Id), "handoff.md"); File.WriteAllText(handoff, Handoff);
+        var proof = new Completion(spec.Id, Identity.Workspace(m.Workspace), hash, Identity.FileHash(handoff), "legacy-review", DateTimeOffset.UtcNow);
+        store.Write(spec.Id, "done.json", proof);
+        store.Write(spec.Id, "state.json", new RunState(spec.Id, Phase.Done, 1, proof.ContentHash, proof.ReviewExecutionId, [], "Completed by legacy runner", proof.At));
+        return proof;
+    }
     [Fact] public async Task ReviewerMutationCannotPass()
     {
         using var f = new Fixture();

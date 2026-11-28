@@ -169,10 +169,44 @@
       ]
     },
     {
-      "id": "H2-006-auto-atualizacao-pos-objetivo",
+      "id": "H2-009-contratos-estruturados-engine-tools",
       "scope": "H2",
       "dependencies": [
         "H2-005-tracos-arquivo-e-pareto"
+      ],
+      "inputs": [
+        "specs/harness-v2/H2-009-contratos-estruturados-engine-tools/spec.md"
+      ],
+      "criteria": [
+        {
+          "id": "A1",
+          "description": "SpecEngine.sln compila em Release e todos os testes de SpecEngine.Tests passam.",
+          "verifyIds": [
+            "specengine-tests"
+          ]
+        },
+        {
+          "id": "A2",
+          "description": "engine_call e engine_submit expõem schemas estruturados ao Copilot, sem JSON serializado dentro de parâmetros string, e validam os contratos recebidos.",
+          "verifyIds": [
+            "specengine-tests"
+          ]
+        },
+        {
+          "id": "A3",
+          "description": "Testes demonstram round-trip de conteúdo multilinha e caracteres especiais, rejeição de payload inválido e preservação das políticas do broker.",
+          "verifyIds": [
+            "specengine-tests"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "H2-006-auto-atualizacao-pos-objetivo",
+      "scope": "H2",
+      "dependencies": [
+        "H2-005-tracos-arquivo-e-pareto",
+        "H2-009-contratos-estruturados-engine-tools"
       ],
       "inputs": [
         "specs/harness-v2/H2-006-auto-atualizacao-pos-objetivo/spec.md"
@@ -265,6 +299,47 @@
           "description": "Endpoints POST /api/control/* respeitam allowlist estrita da CLI, bloqueiam 403 sem --enable-control e registram auditoria em control-audit.jsonl.",
           "verifyIds": [
             "report-tests"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "H2-010-ferramentas-diretas-copilot-sdk",
+      "scope": "H2",
+      "dependencies": [
+        "H2-008-centro-controle-report-server",
+        "H2-009-contratos-estruturados-engine-tools"
+      ],
+      "inputs": [
+        "specs/harness-v2/H2-010-ferramentas-diretas-copilot-sdk/spec.md"
+      ],
+      "criteria": [
+        {
+          "id": "A1",
+          "description": "SpecEngine.sln compila em Release e todos os testes de SpecEngine.Tests passam.",
+          "verifyIds": [
+            "specengine-tests"
+          ]
+        },
+        {
+          "id": "A2",
+          "description": "Cada ferramenta autorizada é declarada individualmente ao Copilot SDK com schema dos argumentos reais no nível raiz, sem engine_call ou envelope name/arguments.",
+          "verifyIds": [
+            "specengine-tests"
+          ]
+        },
+        {
+          "id": "A3",
+          "description": "Chamadas diretas encaminham ao ToolBroker e preservam allowlist do papel/grafo, limites, autoridade, raízes graváveis, middlewares, redação e journal; engine_submit continua obrigatório e validado.",
+          "verifyIds": [
+            "specengine-tests"
+          ]
+        },
+        {
+          "id": "A4",
+          "description": "A sessão não expõe engine_call nem engine_catalog e a CLI não oferece modo de compatibilidade. Testes validam schemas e chamadas diretas das declarações do SDK sem modelos remotos nem mudança de hash de contrato.",
+          "verifyIds": [
+            "specengine-tests"
           ]
         }
       ]
@@ -397,6 +472,7 @@
     "arquitetura-complexa": {
       "specs": [
         "H2-004-paralelismo-dag-isolamento",
+        "H2-009-contratos-estruturados-engine-tools",
         "H2-006-auto-atualizacao-pos-objetivo"
       ],
       "roles": [
