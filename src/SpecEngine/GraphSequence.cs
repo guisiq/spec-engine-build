@@ -102,7 +102,7 @@ public static class GraphSequence
         while (true)
         {
             ct.ThrowIfCancellationRequested();
-            var hash = Identity.FileHash(manifestPath);
+            var hash = ManifestSources.Hash(manifestPath);
             var loaded = Engine.Load(manifestPath);
             var manifest = configure?.Invoke(loaded) ?? loaded;
             Engine.Validate(manifest);

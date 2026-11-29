@@ -6,7 +6,10 @@
 <title>SpecEngine — execução dos agentes</title>
 <style>
   :root { color-scheme: light dark; --bg:#0f172a; --panel:#111c33; --line:#24324f; --fg:#e2e8f0; --mut:#94a3b8;
-          --ok:#22c55e; --bad:#ef4444; --warn:#f59e0b; --acc:#38bdf8; --read:#38bdf8; --write:#f472b6; --compute:#a78bfa; --think:#334155; --submit:#22c55e; --meta:#facc15; --llm:#fb923c; }
+          --ok:#22c55e; --bad:#ef4444; --warn:#f59e0b; --acc:#38bdf8; --read:#38bdf8; --write:#f472b6; --compute:#c084fc; --think:#334155; --submit:#22c55e; --meta:#facc15; --llm:#fb923c; }
+  /* Uma cor por categoria de ferramenta; ícones e barras herdam --c da linha. */
+  .Read { --c:var(--read); } .List { --c:#2dd4bf; } .Write { --c:var(--write); } .Compute { --c:var(--compute); } .Diag { --c:#d97706; } .Submit { --c:var(--submit); }
+  .Catalog { --c:var(--meta); } .Trace { --c:#a3e635; } .Verify { --c:#818cf8; } .Web { --c:#e2e8f0; } .Other { --c:#94a3b8; } .LLM { --c:var(--llm); } .Msg { --c:var(--acc); }
   * { box-sizing: border-box; }
   body { margin:0; font:13px/1.45 system-ui, Segoe UI, sans-serif; background:var(--bg); color:var(--fg); }
   header { position:sticky; top:0; z-index:5; display:flex; gap:12px; align-items:center; flex-wrap:wrap; padding:10px 16px; background:#0b1222; border-bottom:1px solid var(--line); }
@@ -24,9 +27,7 @@
   .pill { display:inline-block; padding:0 6px; border-radius:9px; font-size:11px; border:1px solid var(--line); }
   select, input, button { background:#0b1222; color:var(--fg); border:1px solid var(--line); border-radius:6px; padding:4px 8px; font:inherit; }
   .bar { position:relative; height:22px; background:var(--think); border-radius:4px; overflow:hidden; margin:6px 0 2px; }
-  .bar span { position:absolute; top:0; bottom:0; min-width:1px; }
-  .bar span.Read { background:var(--read); } .bar span.Write { background:var(--write); } .bar span.Compute { background:var(--compute); }
-  .bar span.Submit { background:var(--submit); } .bar span.Meta, .bar span.Web { background:var(--meta); } .bar span.LLM { background:var(--llm); }
+  .bar span { position:absolute; top:0; bottom:0; min-width:1px; background:var(--c, var(--mut)); }
   details summary { cursor:pointer; } details pre { max-width:900px; }
   .tabs { display:flex; gap:6px; align-items:center; margin:12px 0 8px; border-bottom:1px solid var(--line); padding-bottom:8px; }
   .tabs button { cursor:pointer; } .tabs button.on { border-color:var(--acc); color:var(--acc); }
@@ -39,8 +40,7 @@
   .conv .row .txt { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .conv .row .dur { color:var(--mut); font-variant-numeric:tabular-nums; min-width:56px; text-align:right; }
   .conv .off { color:#64748b; font-size:11px; font-variant-numeric:tabular-nums; min-width:52px; text-align:right; margin-left:auto; }
-  .conv .row.Write .ic { color:var(--write); } .conv .row.Read .ic { color:var(--read); } .conv .row.Submit .ic { color:var(--submit); }
-  .conv .row.Compute .ic { color:var(--compute); } .conv .row.Meta .ic, .conv .row.Web .ic { color:var(--meta); }
+  .conv .row[class] .ic { color:var(--c, var(--mut)); }
   .conv .row.fail .ic { color:var(--bad); } .conv .row.fail > summary { background:#3b11161a; }
   .conv .row.llm > summary { color:var(--mut); font-size:12px; } .conv .row.llm .ic { color:var(--llm); }
   .conv .thought { border-left:3px solid var(--llm); padding:4px 10px; color:#cbd5e1; font-style:italic; white-space:normal; overflow-wrap:anywhere; }
@@ -72,18 +72,14 @@
   .wf2 .wfaxis { position:relative; height:16px; margin:2px 0 6px 372px; border-bottom:1px solid var(--line); }
   .wf2 .wfaxis .tk { position:absolute; transform:translateX(-50%); color:var(--mut); font-size:10px; font-variant-numeric:tabular-nums; white-space:nowrap; }
   .wf2 .wfrows { display:flex; flex-direction:column; }
-  .wf2 .wfrow { display:flex; align-items:center; gap:8px; padding:2px 4px; border-radius:4px; }
-  .wf2 .wfrow:hover { background:#1b2a4a; }
-  .wf2 .wfrow .ic { color:var(--mut); }
-  .wf2 .wfrow.Write .ic { color:var(--write); } .wf2 .wfrow.Read .ic { color:var(--read); } .wf2 .wfrow.Submit .ic { color:var(--submit); }
-  .wf2 .wfrow.Compute .ic { color:var(--compute); } .wf2 .wfrow.Meta .ic, .wf2 .wfrow.Web .ic { color:var(--meta); } .wf2 .wfrow.LLM .ic { color:var(--llm); }
+  .wf2 .wfrow { display:flex; align-items:center; gap:8px; padding:2px 4px; border-radius:4px; cursor:pointer; }
+  .wf2 .wfrow:hover, .wf2 .wfrow:focus-visible { background:#1b2a4a; outline:none; }
+  .wf2 .wfrow .ic { color:var(--c, var(--mut)); }
   .wf2 .wfrow.fail .ic { color:var(--bad); }
   .wf2 .wflabel { flex:0 0 300px; max-width:300px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .wf2 .wfdur { flex:0 0 56px; text-align:right; color:var(--mut); font-variant-numeric:tabular-nums; }
   .wf2 .wftrack { position:relative; flex:1; height:12px; background:var(--think); border-radius:3px; overflow:hidden; }
-  .wf2 .wftrack span { position:absolute; top:0; bottom:0; min-width:2px; border-radius:3px; }
-  .wf2 .wftrack span.Read { background:var(--read); } .wf2 .wftrack span.Write { background:var(--write); } .wf2 .wftrack span.Compute { background:var(--compute); }
-  .wf2 .wftrack span.Submit { background:var(--submit); } .wf2 .wftrack span.Meta, .wf2 .wftrack span.Web { background:var(--meta); } .wf2 .wftrack span.LLM { background:var(--llm); }
+  .wf2 .wftrack span { position:absolute; top:0; bottom:0; min-width:2px; border-radius:3px; background:var(--c, var(--mut)); }
   .wf2 .wftrack span.msg { background:var(--acc); } .wf2 .wftrack span.ev { background:var(--warn); } .wf2 .wftrack span.fail { background:var(--bad); outline:1px solid var(--bad); }
   /* Raciocínio */
   .reason-head { margin:4px 0 8px; }
@@ -104,6 +100,59 @@
   @keyframes indet { from { left:-30%; } to { left:100%; } }
   .h2sel { font:inherit; font-size:12px; text-transform:none; letter-spacing:0; margin-left:8px; }
   #folderDrop { padding:12px; margin-top:8px; border:1px dashed var(--acc); border-radius:6px; }
+  /* Modal de item da linha do tempo */
+  #itemModal { width:min(1200px, 94vw); max-height:90vh; padding:0; background:var(--panel); color:var(--fg); border:1px solid var(--line); border-radius:8px; }
+  #itemModal:modal { overscroll-behavior:contain; }
+  #itemModal::backdrop { background:rgb(0 0 0 / .6); overflow:hidden; overscroll-behavior:contain; }
+  #itemModal .mhead { position:sticky; top:0; z-index:1; display:flex; align-items:center; gap:8px; padding:10px 14px; background:#0b1222; border-bottom:1px solid var(--line); }
+  #itemModal .mhead h3 { flex:1; margin:0; font-size:14px; display:flex; align-items:center; gap:8px; min-width:0; }
+  #itemModal .mhead h3 .ic { color:var(--c, var(--mut)); flex:none; }
+  #itemModal .mbody { padding:10px 14px 16px; }
+  #itemModal .mbody .kv td { white-space:normal; word-break:break-word; }
+  #itemModal .mbody pre { max-width:none; }
+  #itemModal.full .mbody pre { max-height:none; }
+  #itemModal .cut { color:var(--warn); font-size:12px; text-transform:none; letter-spacing:0; }
+  #itemModal .lbl { color:var(--mut); font-size:11px; text-transform:uppercase; letter-spacing:.04em; margin-top:10px; }
+  #itemModal h4 { margin:16px 0 4px; padding-top:10px; border-top:1px solid var(--line); font-size:13px; color:var(--acc); }
+  /* Configuração do manifest: grafo de papéis e fluxo */
+  .mfhead { display:flex; flex-wrap:wrap; gap:10px; align-items:center; margin:0 0 6px; }
+  .mfgraph { overflow-x:auto; border:1px solid var(--line); border-radius:6px; background:#0b1222; }
+  .mg { display:block; height:auto; font:12px system-ui, Segoe UI, sans-serif; }
+  .mg .node { cursor:pointer; --nc:var(--mut); }
+  .mg .node:focus { outline:none; }
+  .mg .node > rect { fill:#111c33; stroke:var(--nc); stroke-width:1.6; transition:fill .15s, opacity .15s; }
+  .mg .node.Gate > rect { fill:#1e1b4b; stroke-dasharray:6 2; }
+  .mg .node.Decision > rect { fill:#0b1222; }
+  .mg .node:hover > rect, .mg .node:focus-visible > rect, .mg .node.on > rect { fill:#1b2a4a; stroke-width:2.6; }
+  .mg .node.cur > rect { stroke:var(--warn); stroke-width:3; animation:mgpulse 1.4s ease-in-out infinite; }
+  .mg .node.unvisited { opacity:.55; }
+  @keyframes mgpulse { 50% { stroke-opacity:.3; } }
+  @media (prefers-reduced-motion: reduce) { .mg .node.cur > rect { animation:none; } }
+  .mg .t1 { fill:var(--fg); font-weight:600; } .mg .t2 { fill:var(--mut); font-size:10.5px; }
+  .mg .badge rect { fill:var(--acc); } .mg .badge text { fill:#0b1222; font-size:10px; font-weight:700; }
+  .mg .rdot.ok { fill:var(--ok); } .mg .rdot.bad { fill:var(--bad); } .mg .rdot.warn { fill:var(--warn); }
+  .mg .edge path { fill:none; stroke-width:1.4; transition:opacity .15s; }
+  .mg .edge.pass path { stroke:var(--ok); } .mg .edge.block path { stroke:var(--bad); } .mg .edge.cond path { stroke:var(--warn); }
+  .mg .edge.fall path { stroke:#64748b; stroke-dasharray:4 3; } .mg .edge.loop path { stroke:#a78bfa; }
+  .mg .edge.used path { stroke-dasharray:none; }
+  .mg .elbl, .mg .ecnt { font-size:10.5px; fill:var(--fg); paint-order:stroke; stroke:#0b1222; stroke-width:3px; text-anchor:middle; }
+  .mg .elbl { display:none; } .mg .ecnt { font-weight:700; }
+  .mg.hl .edge { opacity:.12; } .mg.hl .edge.on { opacity:1; } .mg.hl .edge.on .elbl { display:block; } .mg.hl .edge.on .ecnt { display:none; }
+  .mg.hl .node { opacity:.4; } .mg.hl .node.on, .mg.hl .node:hover, .mg.hl .node:focus-visible { opacity:1; }
+  .mflegend { display:flex; flex-wrap:wrap; gap:4px 14px; margin:6px 0; color:var(--mut); font-size:12px; }
+  .mflegend svg { vertical-align:middle; margin-right:4px; }
+  .mfstatus { margin:6px 0; }
+  #manifestDetails details { margin:8px 0; border:1px solid var(--line); border-radius:6px; padding:6px 10px; }
+  #manifestDetails summary { font-weight:600; color:var(--fg); }
+  #manifestDetails summary .muted { font-weight:400; }
+  .flow { display:flex; flex-wrap:wrap; align-items:stretch; gap:6px; margin:8px 0; }
+  .flow .card { border:1px solid var(--line); border-radius:6px; padding:6px 10px; background:#0b1222; min-width:180px; max-width:340px; }
+  .flow .card b { color:var(--acc); } .flow .arrow { align-self:center; color:var(--mut); font-size:18px; }
+  .flow .card.loopback { border-color:#a78bfa; } .flow .card.loopback b { color:#a78bfa; }
+  .swatch { display:inline-block; width:10px; height:10px; border-radius:2px; vertical-align:-1px; margin-right:4px; }
+  .stepk { display:inline-block; font-size:10px; font-weight:600; padding:0 6px; border-radius:8px; border:1px solid var(--sc); color:var(--sc); margin-right:4px; }
+  .stepk.gate { --sc:#818cf8; } .stepk.decision { --sc:var(--warn); } .stepk.event { --sc:#94a3b8; }
+  .stepkinds { margin:0 0 6px; display:flex; gap:14px; flex-wrap:wrap; align-items:center; }
 </style>
 </head>
 <body>
@@ -127,9 +176,17 @@
     <div id="folderDrop">Se o seletor não abrir, arraste a pasta raiz do projeto do Explorador de Arquivos para cá. Para sessões, arraste a pasta session-state.</div>
   </section>
   <section><h2>Specs</h2><table id="specs"></table></section>
+  <section id="manifestSection" hidden><h2>Manifest: grafo de papéis e fluxo <span class="muted" id="manifestPath"></span></h2>
+    <div class="mfhead"><label>Grafo <select id="manifestGraph"></select></label><label>Perfil de spec <select id="manifestProfile"></select></label>
+      <span class="muted">Passe o mouse num nó para destacar as arestas; clique ou tecle Enter para ver a configuração completa.</span></div>
+    <div id="manifestStatus" class="mfstatus" role="status"></div>
+    <div class="mfgraph" id="manifestGraphView"></div>
+    <div class="mflegend" id="manifestLegend"></div>
+    <div id="manifestDetails"></div></section>
   <section><h2>Gates e experimentos <span class="muted">(execução fora dos agentes)</span> <select id="gateRun" class="h2sel"></select></h2>
-    <div id="now"></div><table id="steps"></table><div id="orphans"></div></section>
-  <section><h2>Execuções de agentes <span class="muted" id="agentsHint">(clique para ver as ferramentas)</span></h2><table id="agents"></table></section>
+    <div id="now"></div><div id="gateHead" class="muted"></div><table id="steps"></table><div id="orphans"></div></section>
+  <section><h2>Passos da execução <span class="muted" id="agentsHint">(agentes: clique para ver as ferramentas · gates, decisões e eventos: clique para ver os detalhes)</span></h2>
+    <div class="stepkinds muted" id="stepKinds"></div><table id="agents"></table></section>
   <section id="detail" hidden></section>
   <div class="grid2">
     <section><h2>Tempo por ferramenta</h2><table id="tools"></table></section>
@@ -137,6 +194,12 @@
   </div>
   <section><h2>Transições de estado</h2><table id="phases"></table></section>
 </main>
+<dialog id="itemModal" closedby="any" aria-labelledby="itemModalTitle">
+  <div class="mhead"><h3 id="itemModalTitle"></h3>
+    <button type="button" id="itemModalFull" aria-pressed="false">Expandir / ver tudo</button>
+    <button type="button" id="itemModalClose" aria-label="Fechar">✕</button></div>
+  <div class="mbody" id="itemModalBody"></div>
+</dialog>
 <!-- REPORT_SERVER_CONFIG -->
 <script src="report-data.js"></script>
 <script>
@@ -155,6 +218,20 @@ const isExecutionTool = c => {
   return c.tool === "engine_script" || /terminal|powershell|shell|command|runinterminal|(^|[._-])(cmd|bash)([._-]|$)/.test(toolName)
     || commandKeys.some(key => typeof args[key] === "string");
 };
+// Nome canônico (files.read) a partir do nome do SDK (files_read), do wrapper engine_call:files.read ou do journal.
+const canonTool = c => c.inner ?? (String(c.name ?? "").includes(".") ? c.name
+  : String(c.tool ?? c.name ?? "").replace(/^(files|memory|tools|traces|verify|orchestrator|runs|decision|scripts|diagnostics)_/, "$1."));
+const TOOL_CAT = { "files.read":"Read", "files.list":"List", "files.write":"Write", engine_submit:"Submit",
+  "tools.search":"Catalog", "tools.describe":"Catalog", "orchestrator.describe":"Catalog", engine_catalog:"Catalog",
+  "memory.search":"Verify", "verify.last":"Verify", web_search:"Web", web_fetch:"Web", "diagnostics.run":"Diag", "scripts.run":"Compute" };
+const categoryOf = c => {
+  const n = canonTool(c);
+  return TOOL_CAT[n] ?? (/^(traces|runs)\./.test(n) ? "Trace" : /^decision\./.test(n) || c.script || c.effect === "Compute" || isExecutionTool(c) ? "Compute"
+    : c.effect === "Write" ? "Write" : "Other");
+};
+const CATEGORIES = [["Read", "leitura"], ["List", "listagem"], ["Write", "escrita"], ["Compute", "script/decisão"], ["Diag", "build/diagnóstico"], ["Submit", "submit"],
+  ["Catalog", "catálogo/regras"], ["Trace", "traços/histórico"], ["Verify", "memória/verificação"], ["Web", "web"], ["Other", "outra/MCP"], ["LLM", "LLM"]];
+const catLabel = c => CATEGORIES.find(([id]) => id === c)?.[1] ?? c;
 const t = s => s ? Date.parse(s) : NaN;
 const dur = ms => {
   if (!Number.isFinite(ms)) return "—";
@@ -352,19 +429,15 @@ for (const ev of D.journal) {
   }
 }
 // Sessões Copilot (events.jsonl): fonte completa — todas as ferramentas do SDK, argumentos, resultados e chamadas ao LLM.
-const effectOf = new Map();
-for (const a of agents.values()) for (const c of a.calls) if (c.effect) effectOf.set(c.name, c.effect);
-const effectFor = (tool, inner, args) => inner ? (effectOf.get(inner) ?? (/write/.test(inner) ? "Write" : "Read"))
-  : isExecutionTool({ tool, name:tool, args }) ? "Compute" : tool === "engine_submit" ? "Submit" : /^web_/.test(tool) ? "Web" : "Meta";
 for (const s of (D.sessions || [])) {
   const sessionStart = t(s.info.start);
   const a = agents.get(s.info.executionId) ?? [...agents.values()].find(x => x.graph?.runId === s.info.executionId && sessionStart >= x.start - 2000 && (!Number.isFinite(x.end) || sessionStart <= x.end));
   if (!a) continue;
-  a.session = s; a.journalCalls = a.calls;
+  a.session = s; a.raw = D.rawSessions?.get(s.info.sessionId); a.journalCalls = a.calls;
   a.calls = s.tools.map(x => {
     const inner = x.name.startsWith("engine_call:") ? x.name.slice(12) : null;
     const start = t(x.start), end = t(x.end);
-    return { id:x.id, name:x.name, tool:x.tool, inner, lines:x.lines, chars:x.chars, body:x.body, effect:effectFor(x.tool, inner, x.args), target:x.target, args:x.args, argsPreview:x.argsPreview, result:x.result, resultPreview:x.resultPreview, resultChars:x.resultChars,
+    return { id:x.id, name:x.name, tool:x.tool, inner, lines:x.lines, chars:x.chars, body:x.body, target:x.target, args:x.args, argsPreview:x.argsPreview, result:x.result, resultPreview:x.resultPreview, resultChars:x.resultChars,
       contextTokens:x.contextTokens, turn:x.turn, start, end, status:Number.isFinite(end) ? (x.success ? "ok" : "falhou") : "pendente",
       error:x.success === false ? (x.result || "").slice(0, 300) : null };
   });
@@ -384,6 +457,7 @@ for (const a of agents.values()) {
   }
   a.duration = a.end - a.start;
   a.calls.sort((x, y) => x.start - y.start);
+  for (const c of a.calls) { c.canon = canonTool(c); c.effect = categoryOf(c); }
   let prev = a.start, tool = 0, think = 0;
   for (const c of a.calls) {
     if (!Number.isFinite(c.end)) c.end = a.running ? now : c.start;
@@ -394,6 +468,40 @@ for (const a of agents.values()) {
   a.llm ??= [];
   a.llmMs = a.llm.reduce((x, l) => x + (l.ms || 0), 0);
   a.tokIn = a.llm.reduce((x, l) => x + (l.input || 0), 0); a.tokOut = a.llm.reduce((x, l) => x + (l.output || 0), 0);
+}
+// Demais passos do fluxo (gates, decisões, eventos da engine) para a tabela de passos.
+const ENGINE_LABEL = { CommitIntent:"Commit (pendente)", CommitCompleted:"Commit", CommitUnchanged:"Commit (nada a commitar)", CommitFailed:"Commit falhou", CommitSkipped:"Commit pulado",
+  MiddlewareBeforeCommit:"Middleware antes do commit", InvariantRejected:"Invariante rejeitada", ExternalEditDetected:"Edição externa detectada", ExternalEditAccepted:"Edição externa aceita",
+  ExternalEditRejected:"Edição externa rejeitada", MiddlewareRejected:"Rejeição de middleware", GraphSpecCompleted:"Spec concluída", GraphStopped:"Grafo parado", AgentSubmitReserved:"Reserva de envio" };
+const engineVerdict = e => ({ CommitCompleted:"ok", CommitUnchanged:"sem mudanças", CommitFailed:"Fail", InvariantRejected:"Rejeitado", ExternalEditRejected:"Rejeitado", MiddlewareRejected:"Rejeitado", GraphSpecCompleted:"Pass", ExternalEditDetected:"aviso", AgentSubmitReserved:"aviso" })[e.kind] ?? "info";
+const engineSummary = e => { const d = e.data ?? {};
+  return e.kind === "CommitCompleted" ? `${String(d.commit ?? "").slice(0, 10)} · ${(d.paths ?? []).length} arquivo(s): ${(d.paths ?? []).join(", ")}`
+    : e.kind === "CommitIntent" ? `${(d.paths ?? []).length} arquivo(s): ${(d.paths ?? []).join(", ")}`
+    : e.kind === "AgentSubmitReserved" ? `${d.role ?? ""} · ${d.model ?? ""}: gastou ${num(d.spent)} de ${num(d.limit)} créditos; só engine_submit liberado`
+    : e.kind === "ExternalEditDetected" || e.kind === "ExternalEditAccepted" ? `${d.target ?? d.kind ?? ""}${d.source ? ` (${d.source})` : ""}${d.files ? `: ${d.files.join(", ")}` : d.key ? `: ${d.key}` : ""}${d.policy ? ` · política ${d.policy}` : ""}`
+    : e.kind === "GraphSpecCompleted" ? `grafo ${d.graph ?? "—"}`
+    : e.kind === "MiddlewareBeforeCommit" ? `nó ${d.node ?? "—"} · ${d.outcome ?? ""}`
+    : [d.criterionId, d.description ?? d.error ?? d.reason ?? d.message ?? d.stopReason].filter(Boolean).join(" · ") || JSON.stringify(d); };
+const steps = [];
+for (const s of D.specs) {
+  const attemptOf = new Map([...(s.graphAgents ?? []), ...(s.graphSteps ?? [])].map(g => [g.runId, g.attempt]));
+  for (const g of s.graphSteps ?? []) {
+    const start = t(g.at), running = !g.end && !g.finished, end = g.end ? t(g.end) : running ? now : start, cmds = g.result?.commands ?? [];
+    steps.push({ id:`step:${g.executionId}`, step:"node", kind:g.type ?? "Nó", spec:s.id, role:g.type ?? "Nó", where:`${g.nodePath && g.nodePath !== g.graph ? g.nodePath + "/" : ""}${g.node}`, src:g,
+      attempt:g.attempt, start, end, duration:end - start, running, commands:cmds, failed:cmds.filter(c => c.exitCode !== 0 || c.timedOut).length,
+      verdict:running ? "em execução" : g.verdict ?? (g.gateOk === true ? "Pass" : g.gateOk === false ? "Fail" : g.end ? "ok" : "sem resultado") });
+  }
+  const events = s.engineEvents ?? [], paired = new Set();
+  events.forEach((e, i) => {
+    if (!/^Commit(Completed|Unchanged|Failed|Skipped)$/.test(e.kind)) return;
+    const j = events.findLastIndex((x, n) => n < i && x.kind === "CommitIntent" && x.runId === e.runId && !paired.has(n)); if (j >= 0) { paired.add(j); e.intent = events[j]; }
+  });
+  events.forEach((e, i) => {
+    if (paired.has(i)) return;
+    const start = t(e.intent?.at ?? e.at), end = t(e.at);
+    steps.push({ id:`event:${s.id}:${i}`, step:"event", kind:e.kind, spec:s.id, role:"Engine", where:ENGINE_LABEL[e.kind] ?? e.kind, node:e.node, src:e, attempt:attemptOf.get(e.runId) ?? null,
+      start, end, duration:end - start, running:false, commands:[], failed:0, verdict:engineVerdict(e), summary:engineSummary(e) });
+  });
 }
 const verifs = D.specs.flatMap(s => s.verifications.map(v => ({ spec:s.id, ...v, at:t(v.at) })));
 
@@ -406,13 +514,13 @@ for (const e of ACT.events) {
   let g = gateRuns.get(e.gateRun);
   if (!g) gateRuns.set(e.gateRun, g = { id:e.gateRun, start:at, end:NaN, last:at, status:null, steps:new Map(), alive:actRest.alive?.[e.gateRun] });
   g.last = Math.max(g.last, at);
-  if (e.event === "gate-start") { g.start = at; g.pid = e.pid; continue; }
-  if (e.event === "gate-end") { g.end = at; g.status = e.status; continue; }
+  if (e.event === "gate-start") { g.start = at; g.pid = e.pid; g.mode = e.mode; g.log = e.log; g.logDir = e.logDir; continue; }
+  if (e.event === "gate-end") { g.end = at; g.status = e.status; g.exitCode = e.exitCode; g.log ??= e.log; g.summaryFile = e.summary; continue; }
   let s = g.steps.get(e.step);
   if (!s) g.steps.set(e.step, s = { id:e.step, gate:g, start:at, end:NaN, status:null, last:at, progress:[] });
   s.last = Math.max(s.last, at);
   if (e.event === "step-start") Object.assign(s, { kind:e.kind, name:e.name, experiment:e.experiment, key:e.key, workload:e.workload, experimentKind:e.experimentKind,
-    timeoutSeconds:e.timeoutSeconds, command:e.command, log:e.log, start:at });
+    timeoutSeconds:e.timeoutSeconds, command:e.command, log:e.log, stepLog:e.stepLog, start:at });
   else if (e.event === "step-progress") { s.lastLine = e.line; s.lines = e.lines; if (Number.isFinite(e.done)) s.progress.push({ at, done:e.done, total:e.total }); }
   else if (e.event === "step-heartbeat") { s.lastLine = e.line ?? s.lastLine; s.lines = e.lines; s.childPid = e.childPid; }
   else if (e.event === "step-end") Object.assign(s, { end:at, status:e.status, seconds:e.seconds, exitCode:e.exitCode, errors:e.errors, summary:e.summary });
@@ -432,7 +540,10 @@ for (const g of gateRuns.values()) {
     }
     if (s.timeoutSeconds) s.deadline = s.start + s.timeoutSeconds * 1000;
     s.tail = s.log ? actRest.tails?.[s.log] : null;
+    s.stepLogText = s.stepLog ? actRest.gateLogs?.[s.stepLog] : null;
   }
+  g.logText = g.log ? actRest.gateLogs?.[g.log] : null;
+  g.summaryJson = g.summaryFile ? tryJson(actRest.gateLogs?.[g.summaryFile]) : null;
   g.ms = (Number.isFinite(g.end) ? g.end : g.state === "em execução" ? Date.now() : g.last) - g.start;
 }
 const gateList = [...gateRuns.values()].sort((a, b) => ((b.state === "em execução") - (a.state === "em execução")) || (b.start - a.start));
@@ -443,7 +554,8 @@ const lastLines = (s, n) => String(s ?? "").split(/\r?\n/).filter(x => x.trim())
 // ---------- filtros ----------
 const specSel = $("#spec"), roleSel = $("#role");
 specSel.innerHTML = `<option value="">todas</option>` + D.specs.map(s => `<option>${esc(s.id)}</option>`).join("");
-roleSel.innerHTML = `<option value="">todos</option>` + [...new Set([...agents.values()].map(a => a.role))].sort().map(r => `<option>${esc(r)}</option>`).join("");
+roleSel.innerHTML = `<option value="">todos</option>` + [...new Set([...agents.values()].map(a => a.role))].sort().map(r => `<option>${esc(r)}</option>`).join("")
+  + [...new Set(steps.map(s => s.role))].sort().map(r => `<option value="${esc(r)}">${esc(r === "Engine" ? "Engine (commits, invariantes…)" : r)}</option>`).join("");
 const params = new URLSearchParams(location.hash.slice(1));
 specSel.value = params.get("spec") ?? (D.specs.find(s => s.state && !["Done"].includes(s.state.phase))?.id ?? "");
 roleSel.value = params.get("role") ?? "";
@@ -495,6 +607,12 @@ const IC = {
   cpu: svg('<rect x="4" y="4" width="8" height="8" rx="1"/><path d="M6 1.5V4 M10 1.5V4 M6 12v2.5 M10 12v2.5 M1.5 6H4 M1.5 10H4 M12 6h2.5 M12 10h2.5"/>'),
   warn: svg('<path d="M8 2l6.5 11.5h-13z M8 6.5v3.2 M8 11.6v.1"/>'),
   x: svg('<circle cx="8" cy="8" r="6"/><path d="M5.8 5.8l4.4 4.4 M10.2 5.8l-4.4 4.4"/>'),
+  trace: svg('<path d="M1.5 8.5h3l1.5-4 3 8 1.8-5.5 1 1.5h2.7"/>'),
+  history: svg('<circle cx="8" cy="8" r="6"/><path d="M8 4.5V8l2.5 1.8"/>'),
+  info: svg('<circle cx="8" cy="8" r="6"/><path d="M8 7.2v4 M8 4.8v.1"/>'),
+  branch: svg('<circle cx="4" cy="3.5" r="1.5"/><circle cx="4" cy="12.5" r="1.5"/><circle cx="12" cy="5.5" r="1.5"/><path d="M4 5v6 M12 7c0 3-4 2.5-7.2 4.6"/>'),
+  plug: svg('<path d="M5.5 1.5v3 M10.5 1.5v3 M3.5 4.5h9v2.5a4.5 4.5 0 0 1-9 0z M8 11.5v3"/>'),
+  inspect: svg('<rect x="2" y="2.5" width="9" height="11" rx="1"/><circle cx="10.5" cy="10" r="2.5"/><path d="M12.3 11.8L14.5 14 M4.5 5.5h4 M4.5 8h2"/>'),
 };
 const base = p => String(p ?? "").split(/[\\/]/).filter(Boolean).pop() || p || ".";
 const chip = (txt, title) => `<span class="chip" title="${esc(title ?? txt)}">${esc(txt)}</span>`;
@@ -524,7 +642,7 @@ function md(src) {
 
 function describeTool(c) {
   const args = tryJson(c.args) ?? {}; const r = c.result ?? "";
-  const inner = c.inner;
+  const inner = c.canon ?? canonTool(c);
   if (inner === "files.read") {
     const total = +(r.match(/"totalChars":\s*(\d+)/)?.[1]); const off = args.offset ?? args.start;
     return { ic:IC.read, html:`Leu ${chip(base(args.path ?? c.target), args.path ?? c.target)}${off ? `<span class="muted">, a partir de ${esc(off)}</span>` : ""}${Number.isFinite(total) ? `<span class="muted"> · ${k(total)} chars</span>` : ""}` };
@@ -536,7 +654,21 @@ function describeTool(c) {
   if (inner === "files.write") return { ic:IC.write, html:`Editou ${chip(base(args.path ?? c.target), args.path ?? c.target)} <span class="add">+${c.lines ?? "?"}</span><span class="muted"> linhas · ${k(c.chars)} chars</span>`, code:c.body };
   if (inner === "memory.search") return { ic:IC.search, html:`Buscou na memória ${chip(args.query ?? c.target ?? "")}` };
   if (inner === "verify.last") { const f = r.match(/"found":\s*(true|false)/)?.[1]; return { ic:IC.check, html:`Consultou a última verificação${f === "false" ? '<span class="muted"> · nenhuma encontrada</span>' : ""}` }; }
+  if (inner === "diagnostics.run") { const ok = r.match(/"ok":\s*(true|false)/)?.[1]; const n = (r.match(/"errors":\s*\[([\s\S]*?)\]/)?.[1].match(/"(?:[^"\\]|\\.)*"/g) || []).length; return { ic:IC.cpu, html:`Diagnóstico ${chip(args.kind ?? "?")} em ${chip(base(args.path || "."), args.path || ".")}${ok ? (ok === "true" ? '<span class="pill ok">ok</span>' : `<span class="pill bad">${n} erro(s)</span>`) : ""}` }; }
+  if (inner === "scripts.run") { const code = r.match(/"exitCode":\s*(-?\d+)/)?.[1]; return { ic:IC.term, html:`Rodou script ${esc(args.language ?? "python")} ${chip(String(args.purpose ?? args.path ?? "").slice(0, 80), args.purpose ?? args.path)}${code != null ? `<span class="muted"> · exit ${esc(code)}</span>` : ""}`, code:args.source }; }
   if (c.tool === "engine_catalog") return { ic:IC.catalog, html:`Consultou o catálogo de ferramentas` };
+  if (inner === "tools.search") return { ic:IC.catalog, html:`Buscou ferramentas${args.query ? " " + chip(args.query) : ""}` };
+  if (inner === "tools.describe") return { ic:IC.info, html:`Descreveu a ferramenta ${chip(args.name ?? args.tool ?? c.target ?? "?")}` };
+  if (inner === "orchestrator.describe") return { ic:IC.info, html:`Consultou as regras do orquestrador` };
+  if (inner === "traces.search") return { ic:IC.trace, html:`Pesquisou nos traços ${chip(args.query ?? c.target ?? "")}${args.runId ? `<span class="muted"> em ${esc(args.runId)}</span>` : ""}` };
+  if (inner === "traces.list") return { ic:IC.trace, html:`Listou traços${args.runId ?? args.objectiveId ? " " + chip(args.runId ?? args.objectiveId) : ""}` };
+  if (inner === "traces.read") return { ic:IC.trace, html:`Leu o traço ${chip(base(args.path ?? c.target), args.path ?? c.target)}${args.offset ? `<span class="muted">, a partir de ${esc(args.offset)}</span>` : ""}` };
+  if (inner === "runs.history") return { ic:IC.history, html:`Consultou o histórico de execuções${args.skip ? `<span class="muted"> · a partir de ${esc(args.skip)}</span>` : ""}` };
+  if (inner === "runs.inspect") return { ic:IC.inspect, html:`Inspecionou a execução ${chip(args.executionId ?? c.target ?? "?")}` };
+  if (/^decision\./.test(inner)) {
+    const q = inner === "decision.batch" ? (args.questions ?? []).map(x => x.question ?? x.name).join(" | ") : args.question;
+    return { ic:IC.branch, html:`${inner === "decision.batch" ? `Decisões locais (${(args.questions ?? []).length})` : "Decisão local"}${q ? " " + chip(String(q).slice(0, 80), q) : ""}` };
+  }
   if (c.tool === "engine_submit") {
     const res = args.resultJson ? (tryJson(args.resultJson) ?? {}) : args;
     const fnd = Array.isArray(res.findings) ? res.findings : [];
@@ -556,7 +688,7 @@ function describeTool(c) {
   }
   if (c.tool === "web_search") return { ic:IC.globe, html:`Pesquisou na web ${chip(args.query ?? c.target ?? "")}` };
   if (c.tool === "web_fetch") return { ic:IC.globe, html:`Buscou ${chip(args.url ?? c.target ?? "")}` };
-  return { ic:IC.tool, html:`Chamou ${chip(c.name)}${c.target ? " " + chip(base(c.target), c.target) : ""}` };
+  return { ic:c.effect === "Other" ? IC.plug : IC.tool, html:`Chamou ${chip(c.name)}${c.target ? " " + chip(base(c.target), c.target) : ""}` };
 }
 
 function timelineView(a, timeline) {
@@ -566,13 +698,13 @@ function timelineView(a, timeline) {
   const info = x => {
     if (x.kind === "tool") { const d = describeTool(x.c); return { ic:d.ic, cls:esc(x.c.effect || "") + (x.c.status === "falhou" ? " fail" : ""), bar:(x.c.effect || "") + (x.c.status === "falhou" ? " fail" : ""), txt:d.html, plain:`${x.c.name} ${x.c.target ?? ""}`, ms:x.c.ms, s:x.c.start, e:x.c.end }; }
     if (x.kind === "llm") { const l = x.l; return { ic:IC.cpu, cls:"LLM", bar:"LLM", txt:`${esc(l.model)} <span class="muted">· ${k(l.input)} in · ${k(l.output)} out${l.reasoning ? ` · ${k(l.reasoning)} raciocínio` : ""} · TTFT ${dur(l.ttft)}</span>`, plain:`${l.model} ${dur(l.ms)}`, ms:l.ms, s:l.start, e:l.end }; }
-    if (x.kind === "user") return { ic:IC.user, cls:"Meta", bar:"msg", txt:`Prompt da engine <span class="muted">· ${k(x.m.text.length)} chars</span>`, plain:"prompt", ms:0, s:x.at, e:x.at };
-    if (x.kind === "assistant") return { ic:IC.ai, cls:"Meta", bar:"msg", txt:`<span class="muted">${esc((x.m.text || "").slice(0, 90))}</span>`, plain:"mensagem", ms:0, s:x.at, e:x.at };
+    if (x.kind === "user") return { ic:IC.user, cls:"Msg", bar:"msg", txt:`Prompt da engine <span class="muted">· ${k(x.m.text.length)} chars</span>`, plain:"prompt", ms:0, s:x.at, e:x.at };
+    if (x.kind === "assistant") return { ic:IC.ai, cls:"Msg", bar:"msg", txt:`<span class="muted">${esc((x.m.text || "").slice(0, 90))}</span>`, plain:"mensagem", ms:0, s:x.at, e:x.at };
     return { ic:IC.warn, cls:"fail", bar:"ev", txt:`<span class="warn">${esc(x.o.type)}</span>`, plain:x.o.type, ms:0, s:x.at, e:x.at };
   };
-  const rows = timeline.map(x => {
+  const rows = timeline.map((x, i) => {
     const L = info(x); const e = Number.isFinite(L.e) ? L.e : L.s;
-    return `<div class="wfrow ${L.cls}" title="+${dur(L.s - a.start)}${L.ms ? ` · ${dur(L.ms)}` : ""} — ${esc(L.plain)}">${L.ic}<span class="wflabel">${L.txt}</span><span class="wfdur">${L.ms ? dur(L.ms) : ""}</span><div class="wftrack"><span class="${L.bar}" style="${pos(L.s, e)}"></span></div></div>`;
+    return `<div class="wfrow ${L.cls}" data-i="${i}" tabindex="0" role="button" aria-haspopup="dialog" title="+${dur(L.s - a.start)}${L.ms ? ` · ${dur(L.ms)}` : ""} — ${esc(L.plain)} (clique para ver tudo)">${x.kind === "tool" && x.c.status === "falhou" ? IC.x : L.ic}<span class="wflabel">${L.txt}</span><span class="wfdur">${L.ms ? dur(L.ms) : ""}</span><div class="wftrack"><span class="${L.bar}" style="${pos(L.s, e)}"></span></div></div>`;
   }).join("");
   return `<div class="wfaxis">${ticks}</div><div class="wfrows">${rows || '<p class="muted">Sem eventos.</p>'}</div>`;
 }
@@ -641,6 +773,380 @@ const toolArgsText = c => c.argsPreview ?? (SpecReportFiles.formatToolArguments?
 const toolResultText = c => c.resultPreview ?? (SpecReportFiles.formatToolResult?.(c.result) ?? prettyResult(c.result));
 const textBlock = (text, label, code = false) => `<pre${code ? ' class="code"' : ""} tabindex="0" role="region" aria-label="${esc(label)}"><code>${esc(text)}</code></pre>`;
 
+// ---------- modal de item da linha do tempo ----------
+const CUT_MARK = /\.\.\. \[\+\d+ chars\]/;
+const modalSection = (label, text, code = false) => text == null || text === "" ? ""
+  : `<div class="lbl">${esc(label)}${CUT_MARK.test(text) ? ' <span class="cut">· cortado no resumo — use “Expandir / ver tudo”</span>' : ""}</div>${textBlock(text, label, code)}`;
+const modalKv = rows => `<table class="kv">${rows.filter(([, v]) => v != null && v !== "" && !(typeof v === "number" && !Number.isFinite(v)))
+  .map(([key, v]) => `<tr><td class="muted">${esc(key)}</td><td>${v}</td></tr>`).join("")}</table>`;
+const rawEventText = ev => {
+  const d = ev.data ?? {}, F = SpecReportFiles;
+  if (ev.type === "tool.execution_start") {
+    const args = d.arguments ?? {};
+    if (d.toolName === "engine_call") return `${args.name ?? ""}\n${F.formatToolArguments(args.arguments ?? {})}`;
+    if (d.toolName === "engine_submit" && args.resultJson) return F.formatToolArguments(args.resultJson);
+    return F.formatToolArguments(args);
+  }
+  if (ev.type === "tool.execution_complete") {
+    const content = d.result?.content; const text = content == null ? "" : typeof content === "string" ? content : JSON.stringify(content);
+    return [text && F.formatToolResult(text), d.error && `ERRO: ${typeof d.error === "string" ? d.error : F.formatToolArguments(d.error)}`].filter(Boolean).join("\n\n") || "(vazio)";
+  }
+  if (ev.type === "user.message" || ev.type === "assistant.message")
+    return [d.content, d.reasoningText && `--- raciocínio ---\n${d.reasoningText}`, d.toolRequests?.length && `--- ferramentas pedidas ---\n${F.formatToolArguments(d.toolRequests)}`].filter(Boolean).join("\n\n");
+  return F.formatToolArguments(d);
+};
+function itemQuery(x) {
+  if (x.kind === "tool") return x.c.id ? { toolCallId:x.c.id } : null;
+  if (x.kind === "llm") return x.l.apiCallId ? { apiCallId:x.l.apiCallId } : null;
+  const at = x.m?.at ?? x.o?.at;
+  return at ? { at, type:x.kind === "user" ? "user.message" : x.kind === "assistant" ? "assistant.message" : x.o?.type } : null;
+}
+function itemSummary(a, x) {
+  const off = at => Number.isFinite(at) ? `${hm(at)} <span class="muted">(+${dur(at - a.start)})</span>` : null;
+  if (x.kind === "tool") {
+    const c = x.c, d = describeTool(c);
+    return { ic:c.status === "falhou" ? IC.x : d.ic, cls:c.effect, title:d.html, body:modalKv([
+      ["Início", off(c.start)], ["Fim", off(c.end)], ["Duração", dur(c.ms)], ["Espera antes (pensando)", dur(c.gap)],
+      ["Status", `<span class="${c.status === "ok" ? "ok" : c.status === "falhou" ? "bad" : "warn"}">${esc(c.status)}</span>`],
+      ["Categoria", `<span class="pill ${esc(c.effect)}" style="border-color:var(--c)">${esc(catLabel(c.effect))}</span>`],
+      ["Ferramenta (SDK)", esc(c.tool ?? c.name)], ["Nome canônico", esc(c.canon)], ["Alvo", esc(c.target)], ["callId", c.id ? `<code>${esc(c.id)}</code>` : null],
+      ["Turno", esc(c.turn)], ["Linhas / chars do corpo", c.lines != null ? `${c.lines} / ${num(c.chars, 0)}` : null],
+      ["Resultado", c.resultChars != null ? `${num(c.resultChars, 0)} chars` : null], ["Contexto após a chamada", c.contextTokens ? `${num(c.contextTokens, 0)} tokens` : null]])
+      + (d.extra ?? "") + modalSection("Erro", c.status === "falhou" ? (c.result ?? c.error) : c.error)
+      + modalSection("Código ou comando", d.code, true) + modalSection("Argumentos", c.args && c.args !== "{}" ? toolArgsText(c) : null)
+      + modalSection("Script (journal)", c.script ? SpecReportFiles.formatToolArguments(c.script) : null, true)
+      + modalSection("Resultado", c.result != null ? toolResultText(c) : null) };
+  }
+  if (x.kind === "llm") {
+    const l = x.l;
+    return { ic:IC.cpu, cls:"LLM", title:`${esc(l.model)} · requisição ${dur(l.ms)}`, body:modalKv([
+      ["Início", off(l.start)], ["Fim", off(l.end)], ["Duração / TTFT", `${dur(l.ms)} / ${dur(l.ttft)}`], ["Entre tokens", l.itl ? `${num(l.itl, 2)} ms` : null],
+      ["Entrada", `${num(l.input, 0)} tokens${l.maxPrompt ? ` de ${num(l.maxPrompt, 0)}` : ""}`], ["Cache leitura / gravação", `${num(l.cacheRead, 0)} / ${num(l.cacheWrite, 0)}`],
+      ["Saída / raciocínio", `${num(l.output, 0)} / ${num(l.reasoning, 0)} tokens`], ["Fim", esc(l.finish)], ["Chamadas de ferramenta", esc(l.toolCalls)],
+      ["Ferramentas produzidas", l.produced?.length ? esc(l.produced.join(", ")) : null], ["Esforço / iniciador", `${esc(l.effort ?? "—")} / ${esc(l.initiator ?? "—")}`],
+      ["Corpo enviado", l.bodyBytes ? `${k(l.bodyBytes)} bytes` : null], ["Tokens de definições de ferramentas", l.toolTokens ? num(l.toolTokens, 0) : null],
+      ["Custo (multiplicador)", num(l.cost)], ["apiCallId", l.apiCallId ? `<code>${esc(l.apiCallId)}</code>` : null]])
+      + modalSection("Raciocínio do modelo", l.thought) };
+  }
+  if (x.kind === "evento") return { ic:IC.warn, cls:"", title:`<span class="warn">${esc(x.o.type)}</span>`, body:modalKv([["Quando", off(x.at)]]) + modalSection("Dados", x.o.textPreview ?? x.o.text) };
+  return { ic:x.kind === "user" ? IC.user : IC.ai, cls:"Msg", title:x.kind === "user" ? "Prompt da engine" : `Mensagem de ${esc(a.model ?? "assistente")}`,
+    body:modalKv([["Quando", off(x.at)], ["Tamanho", `${num(x.m.text.length, 0)} chars`]]) + modalSection("Texto", x.m.text) };
+}
+function openPanel(s, expand) {
+  const dlg = $("#itemModal"), body = $("#itemModalBody"), full = $("#itemModalFull");
+  dlg.className = s.cls || ""; dlg.classList.remove("full");
+  $("#itemModalTitle").innerHTML = `${s.ic}<span>${s.title}</span>`;
+  body.innerHTML = s.body;
+  full.hidden = !expand;
+  full.setAttribute("aria-pressed", "false"); full.textContent = "Expandir / ver tudo";
+  full.onclick = () => {
+    if (dlg.classList.toggle("full")) {
+      full.setAttribute("aria-pressed", "true"); full.textContent = "Recolher";
+      body.insertAdjacentHTML("beforeend", `<div id="itemModalRaw">${expand()}</div>`);
+    } else {
+      full.setAttribute("aria-pressed", "false"); full.textContent = "Expandir / ver tudo"; $("#itemModalRaw")?.remove();
+    }
+  };
+  if (!dlg.open) dlg.showModal();
+  body.scrollTop = 0; dlg.scrollTop = 0;
+}
+function openItem(a, x) {
+  openPanel(itemSummary(a, x), () => {
+    const query = itemQuery(x), events = a.raw && query ? SpecReportFiles.sessionEvents(a.raw, query) : [];
+    return events.length
+      ? `<h4>Dados completos da sessão Copilot <span class="muted">(${events.length} evento(s), sem cortes)</span></h4>` + events.map(ev =>
+          `<div class="lbl">${esc(ev.type)} <span class="muted">· ${esc(ev.timestamp)}</span></div>${textBlock(rawEventText(ev), ev.type)}
+           <details><summary class="muted">JSON bruto do evento</summary>${textBlock(JSON.stringify(ev, null, 2), "JSON bruto")}</details>`).join("")
+      : `<p class="muted">${a.raw ? "Nenhum evento correspondente na sessão Copilot." : "Sem sessão Copilot carregada para este agente: os dados acima vêm do journal da engine e já estão completos."}</p>`;
+  });
+}
+if (!$("#itemModal")._bound) {
+  const dlg = $("#itemModal"); dlg._bound = true;
+  $("#itemModalClose").onclick = () => dlg.close();
+  // Alguns hosts (ex.: navegador embutido do VS Code) não geram close request no Esc; fecha explicitamente.
+  dlg.addEventListener("keydown", e => { if (e.key === "Escape" && !e.defaultPrevented && dlg.open) { e.preventDefault(); dlg.close(); } });
+  // Fallback de light dismiss para navegadores sem suporte a closedby (Safari).
+  if (typeof HTMLDialogElement !== "undefined" && !("closedBy" in HTMLDialogElement.prototype)) dlg.addEventListener("click", e => {
+    if (e.target !== dlg) return;
+    const r = dlg.getBoundingClientRect();
+    if (r.top <= e.clientY && e.clientY <= r.bottom && r.left <= e.clientX && e.clientX <= r.right) return;
+    dlg.close();
+  });
+}
+
+// ---------- manifest: grafo de papéis, fluxo de loop e configurações ----------
+const MF_COLORS = ["#38bdf8", "#f472b6", "#c084fc", "#facc15", "#2dd4bf", "#fb923c", "#a3e635", "#818cf8", "#f87171"];
+const mfEntry = (() => {
+  const ids = new Set(D.specs.map(s => s.id)), score = m => (m.manifest.specs ?? []).filter(s => ids.has(s.id)).length;
+  return [...(D.manifests ?? [])].sort((a, b) => score(b) - score(a))[0] ?? null;
+})();
+const mfShort = (s, n) => { s = String(s ?? ""); return s.length > n ? s.slice(0, n - 1) + "…" : s; };
+const mfVal = v => v == null ? "—" : typeof v === "boolean" ? (v ? '<span class="ok">sim</span>' : '<span class="muted">não</span>')
+  : Array.isArray(v) ? (v.length ? (v.every(x => x == null || typeof x !== "object") ? v.map(x => chip(String(x))).join(" ") : `<code>${esc(JSON.stringify(v))}</code>`) : '<span class="muted">[]</span>')
+  : typeof v === "object" ? `<code>${esc(JSON.stringify(v))}</code>` : esc(v);
+const mfFlat = (obj, prefix = "") => Object.entries(obj ?? {}).flatMap(([key, v]) => v && typeof v === "object" && !Array.isArray(v) && Object.keys(v).length ? mfFlat(v, `${prefix}${key}.`) : [[prefix + key, v]]);
+const mfKv = obj => modalKv(mfFlat(obj).map(([key, v]) => [key, mfVal(v)]));
+const mfGuard = e => !e.guard || !Object.keys(e.guard).length ? "senão" : Object.entries(e.guard).map(([key, v]) => key === "verdict" ? String(v) : `${key}=${v}`).join(" & ");
+const mfEdgeCls = e => { const g = e.guard ?? {}; return !Object.keys(g).length ? "fall" : g.verdict === "Pass" || g.gateOk === true ? "pass" : ["Blocked", "Fail"].includes(g.verdict) || g.gateOk === false ? "block" : "cond"; };
+const mfEsc = (s, n) => esc(n ? mfShort(s, n) : s);
+const mfTable = (head, rows) => rows.length ? `<table><thead><tr>${head.map(h => `<th>${esc(h)}</th>`).join("")}</tr></thead><tbody>${rows.map(r => `<tr>${r.map(c => `<td class="${String(c).length > 90 ? "wrap" : ""}">${c ?? "—"}</td>`).join("")}</tr>`).join("")}</tbody></table>` : '<span class="muted">nada configurado</span>';
+const escalationText = r => (r?.escalation ?? []).map(x => `após ${x.afterCalls} chamada(s) → ${x.model}${x.maxAiCredits != null ? ` (${x.maxAiCredits} cr)` : ""}`).join("; ");
+
+// Camada 0 = caminho feliz (aresta de maior prioridade a partir da entrada); demais nós na camada 1, perto dos vizinhos.
+function mfLayout(graph) {
+  const nodes = graph.nodes ?? [], ids = new Set(nodes.map(n => n.id));
+  const edges = (graph.edges ?? []).filter(e => ids.has(e.from) && ids.has(e.to));
+  const out = id => edges.filter(e => e.from === id).sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0));
+  const state = new Map(), back = new Set();
+  const dfs = id => { state.set(id, 1); for (const e of out(id)) { const s = state.get(e.to); if (s === 1) back.add(e); else if (!s) dfs(e.to); } state.set(id, 2); };
+  const entry = ids.has(graph.entryNode) ? graph.entryNode : nodes[0]?.id;
+  if (entry) dfs(entry); for (const n of nodes) if (!state.has(n.id)) dfs(n.id);
+  const main = [], seen = new Set(); let cur = entry;
+  while (cur && !seen.has(cur)) { seen.add(cur); main.push(cur); cur = out(cur).find(e => !back.has(e) && !seen.has(e.to))?.to; }
+  const pos = new Map(main.map((id, i) => [id, { x:i, lane:0 }])), terminal = new Set(graph.terminalNodes ?? []);
+  const rest = nodes.filter(n => !pos.has(n.id)).map(n => {
+    const inn = edges.filter(e => e.to === n.id && pos.has(e.from)).map(e => pos.get(e.from).x), outn = edges.filter(e => e.from === n.id && pos.has(e.to)).map(e => pos.get(e.to).x);
+    const xs = inn.length ? inn : outn.length ? outn : [main.length];
+    return { id:n.id, want:xs.reduce((a, b) => a + b, 0) / xs.length };
+  }).sort((a, b) => a.want - b.want || terminal.has(a.id) - terminal.has(b.id));
+  let last = -Infinity; for (const n of rest) { const x = Math.max(n.want, last + 1); pos.set(n.id, { x, lane:1 }); last = x; }
+  return { nodes, edges, back, pos, entry, terminal };
+}
+const MG = { W:144, H:54, CW:182, RH:124, PX:24, PY:70 };
+const mgX = p => MG.PX + MG.W / 2 + p.x * MG.CW, mgY = p => MG.PY + MG.H / 2 + p.lane * MG.RH;
+function mfEdgePath(a, b) {
+  const { W, H } = MG, x1 = mgX(a), y1 = mgY(a), x2 = mgX(b), y2 = mgY(b);
+  const bez = (p0, p1, p2, p3) => ({ d:`M${p0[0]},${p0[1]} C${p1[0]},${p1[1]} ${p2[0]},${p2[1]} ${p3[0]},${p3[1]}`, mx:(p0[0] + 3 * p1[0] + 3 * p2[0] + p3[0]) / 8, my:(p0[1] + 3 * p1[1] + 3 * p2[1] + p3[1]) / 8 });
+  if (a === b) return bez([x1 + W / 2, y1 - 10], [x1 + W / 2 + 34, y1 - 34], [x1 + W / 2 + 34, y1 + 34], [x1 + W / 2, y1 + 10]);
+  if (a.lane === b.lane) {
+    const span = b.x - a.x;
+    if (Math.abs(span) <= 1.01) { const s = Math.sign(span), sx = x1 + s * W / 2, ex = x2 - s * W / 2; return { d:`M${sx},${y1} L${ex},${y2}`, mx:(sx + ex) / 2, my:y1 - 7 }; }
+    const up = a.lane === 0 ? -1 : 1, h = Math.min(MG.PY - 14, 20 + 11 * Math.abs(span)), sy = y1 + up * H / 2;
+    return bez([x1, sy], [x1, sy + up * h], [x2, sy + up * h], [x2, sy]);
+  }
+  const down = b.lane > a.lane, off = down ? -12 : 12, sy = y1 + (down ? H / 2 : -H / 2), ey = y2 + (down ? -H / 2 : H / 2), dy = (ey - sy) / 2;
+  return bez([x1 + off, sy], [x1 + off, sy + dy], [x2 + off, ey - dy], [x2 + off, ey]);
+}
+
+function renderManifest(spec) {
+  const section = $("#manifestSection");
+  section.hidden = !mfEntry?.manifest?.graphs?.length;
+  if (section.hidden) return;
+  const M = mfEntry.manifest, graphs = M.graphs, profiles = Object.entries(M.specProfiles ?? {});
+  $("#manifestPath").textContent = `(${mfEntry.path}${mfEntry.files?.length > 1 ? ` + ${mfEntry.files.slice(1).map(f => f.split("/").pop()).join(", ")}` : ""})`;
+  let saved = null; try { saved = JSON.parse(sessionStorage.getItem("mfChoice") || "null"); } catch { saved = null; }
+  if (saved?.spec !== spec) saved = null;
+  const objective = (M.objectives ?? []).find(o => o.specs?.includes(spec)), specProfile = profiles.find(([, p]) => p.specs?.includes(spec));
+  const liveAll = (D.graphs ?? []).filter(x => !spec || x.specId === spec).sort((a, b) => String(a.lastAt).localeCompare(String(b.lastAt)));
+  const graphId = [saved?.graph, liveAll.at(-1)?.graph, specProfile?.[1].graph, objective?.graph, M.execution?.defaultGraph, graphs[0].id].find(id => graphs.some(g => g.id === id));
+  const graph = graphs.find(g => g.id === graphId);
+  const profileId = saved && "profile" in saved ? saved.profile : specProfile?.[1].graph === graphId ? specProfile[0] : profiles.find(([, p]) => p.graph === graphId)?.[0] ?? "";
+  const profile = M.specProfiles?.[profileId];
+  const graphSel = $("#manifestGraph"), profSel = $("#manifestProfile");
+  graphSel.innerHTML = graphs.map(g => `<option value="${esc(g.id)}" ${g.id === graphId ? "selected" : ""}>${esc(g.id)}</option>`).join("");
+  profSel.innerHTML = `<option value="" ${!profileId ? "selected" : ""}>(papéis base do roleSet)</option>` + profiles.map(([id, p]) => `<option value="${esc(id)}" ${id === profileId ? "selected" : ""}>${esc(id)} · ${esc(p.graph ?? "")}</option>`).join("");
+  graphSel.value = graphId; profSel.value = profileId;
+  graphSel.onchange = () => { sessionStorage.setItem("mfChoice", JSON.stringify({ spec, graph:graphSel.value })); render(); };
+  profSel.onchange = () => { sessionStorage.setItem("mfChoice", JSON.stringify({ spec, graph:graphId, profile:profSel.value })); render(); };
+
+  const roleSet = (M.roleSets ?? []).find(r => r.id === graph.roleSet) ?? M.roleSets?.[0];
+  const roleColor = new Map((roleSet?.roles ?? []).map((r, i) => [r.id, MF_COLORS[i % MF_COLORS.length]]));
+  const effRole = id => {
+    const r = roleSet?.roles?.find(x => x.id === id) ?? { id }, o = profile?.roles?.find(x => x.role === id);
+    if (!o) return { ...r, model:r.model ?? M.model, overrides:[] };
+    const { role:_, ...rest } = o; return { ...r, ...rest, model:rest.model ?? r.model ?? M.model, overrides:Object.keys(rest) };
+  };
+  const verifyDef = id => (M.verification ?? []).find(v => v.id === id);
+  const limits = { maxToolCalls:profile?.maxToolCalls ?? M.maxToolCalls, contextChars:profile?.contextChars ?? M.contextChars, agentTimeoutSeconds:M.agentTimeoutSeconds, creditBudget:profile?.creditBudget ?? graph.creditBudget ?? M.creditBudget, maxVisits:graph.maxVisits };
+
+  // Sobreposição ao vivo: visitas, último resultado, transições e nó atual (journal).
+  const runs = (D.graphs ?? []).filter(x => x.graph === graph.id && (!spec || x.specId === spec) && !String(x.nodePath ?? "").includes("/"));
+  const visits = new Map(), results = new Map(), counts = new Map(), current = new Map();
+  for (const r of runs) {
+    for (const n of r.nodes) { visits.set(n.id, (visits.get(n.id) ?? 0) + (n.visits || 0)); if (n.result) results.set(n.id, n.result); }
+    for (const e of r.transitions) counts.set(`${e.from}->${e.to}`, (counts.get(`${e.from}->${e.to}`) ?? 0) + e.count);
+    if (!r.terminal) { const ev = D.journal.filter(x => x.kind === "NodeEntered" && x.specId === r.specId && x.executionId === r.executionId && x.data?.graph === graph.id).at(-1); if (ev) current.set(ev.data.node, { spec:r.specId, visit:ev.data.visit, at:ev.at }); }
+  }
+  const resultCls = r => !r ? null : r.verdict === "Pass" || r.gateOk === true ? "ok" : ["Blocked", "Fail"].includes(r.verdict) || r.gateOk === false ? "bad" : "warn";
+  const resultText = r => !r ? null : r.verdict ?? (r.gateOk != null ? `gateOk=${r.gateOk}` : r.type ?? JSON.stringify(r));
+  const totalEdges = [...counts.values()].reduce((a, b) => a + b, 0);
+  $("#manifestStatus").innerHTML = !runs.length ? `<span class="muted">Sem execução deste grafo${spec ? ` para ${esc(spec)}` : ""}; mostrando só a configuração.</span>`
+    : runs.map(r => { const c = [...current].find(([, v]) => v.spec === r.specId);
+        return `<div><b>${esc(r.specId)}</b>: ${c ? `<span class="run">em execução no nó <b>${esc(c[0])}</b> (visita ${esc(c[1].visit)}, desde ${hm(t(c[1].at))})</span>` : `terminal <span class="${r.terminal?.node === "done" ? "ok" : "bad"}">${esc(r.terminal?.node ?? "—")}</span>${r.terminal?.reason && r.terminal.reason !== r.terminal.node ? ` <span class="muted">(${esc(r.terminal.reason)})</span>` : ""}`}
+          · ${r.transitions.reduce((a, e) => a + e.count, 0)} transições${r.rejections.length ? ` · <span class="warn">${r.rejections.length} rejeição(ões) de middleware</span>` : ""}</div>`; }).join("")
+      + (runs.length > 1 ? `<div class="muted">Contagens somadas de ${runs.length} specs: ${totalEdges} transições.</div>` : "");
+
+  // ---- SVG ----
+  const L = mfLayout(graph), { W, H } = MG, byId = new Map(L.nodes.map(n => [n.id, n]));
+  const maxX = Math.max(0, ...[...L.pos.values()].map(p => p.x)), lanes = Math.max(0, ...[...L.pos.values()].map(p => p.lane));
+  const width = MG.PX * 2 + W + maxX * MG.CW, height = MG.PY + H + lanes * MG.RH + (lanes ? 60 : 40);
+  const nodeColor = n => n.type === "Agent" ? roleColor.get(n.role) ?? "var(--acc)" : n.type === "Gate" ? "#818cf8"
+    : /done|pass|success|ok/i.test(n.id) ? "var(--ok)" : /block|fail|abort|error/i.test(n.id) ? "var(--bad)" : "var(--warn)";
+  const markers = [["pass", "var(--ok)"], ["block", "var(--bad)"], ["cond", "var(--warn)"], ["fall", "#64748b"], ["loop", "#a78bfa"]]
+    .map(([id, c]) => `<marker id="mga-${id}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="${c}"/></marker>`).join("");
+  const edgesSvg = L.edges.map(e => {
+    const p = mfEdgePath(L.pos.get(e.from), L.pos.get(e.to)), loop = L.back.has(e), cls = loop ? "loop" : mfEdgeCls(e), n = counts.get(`${e.from}->${e.to}`) ?? 0;
+    const label = `${mfGuard(e)} · p${e.priority ?? 0}`;
+    return `<g class="edge ${cls} ${n ? "used" : ""}" data-from="${esc(e.from)}" data-to="${esc(e.to)}"><title>${esc(`${e.from} → ${e.to}\nguarda: ${mfGuard(e)} · prioridade ${e.priority ?? 0}${loop ? "\n↺ aresta de volta (loop)" : ""}\npercorrida ${n}×`)}</title>
+      <path d="${p.d}" marker-end="url(#mga-${cls})" style="stroke-width:${(1.4 + Math.min(3, Math.log2(1 + n))).toFixed(2)}"/>
+      <text class="elbl" x="${p.mx.toFixed(1)}" y="${p.my.toFixed(1)}">${esc(label)}</text>${n ? `<text class="ecnt" x="${p.mx.toFixed(1)}" y="${(p.my + 4).toFixed(1)}">×${n}</text>` : ""}</g>`;
+  }).join("");
+  const nodesSvg = L.nodes.map(n => {
+    const p = L.pos.get(n.id), x = mgX(p) - W / 2, y = mgY(p) - H / 2, r = n.role ? effRole(n.role) : null, v = visits.get(n.id) ?? 0, res = results.get(n.id), cur = current.has(n.id);
+    const isTerm = L.terminal.has(n.id) || n.type === "Decision";
+    const t2 = n.type === "Agent" ? `${n.role} · ${r?.model ?? "—"}` : n.type === "Gate" ? `gate · ${(n.verifyIds ?? []).length} verificação(ões)` : L.terminal.has(n.id) ? "terminal" : n.type;
+    const t3 = n.type === "Agent" ? `maxCalls ${n.maxCalls ?? "—"} · ${r?.maxAiCredits ?? "—"} cr${r?.escalation?.length ? " · esc." : ""}${r?.overrides?.length ? " ★" : ""}` : n.type === "Gate" ? (n.verifyIds ?? []).join(", ") : "";
+    const aria = `${n.id}, ${n.type}${n.role ? `, papel ${n.role}` : ""}${v ? `, ${v} visita(s)` : ""}${cur ? ", em execução" : ""}`;
+    return `<g class="node ${esc(n.type)} ${cur ? "cur" : ""} ${runs.length && !v && !isTerm ? "unvisited" : ""}" data-id="${esc(n.id)}" tabindex="0" role="button" aria-label="${esc(aria)}" transform="translate(${x.toFixed(1)},${y.toFixed(1)})" style="--nc:${nodeColor(n)}">
+      <title>${esc(`${n.id} (${n.type})${n.role ? `\npapel ${n.role} · modelo ${r?.model}` : ""}${t3 ? `\n${t3}` : ""}${res ? `\núltimo resultado: ${resultText(res)}` : ""}`)}</title>
+      <rect width="${W}" height="${H}" rx="${isTerm ? H / 2 : 7}"/>
+      ${res ? `<circle class="rdot ${resultCls(res)}" cx="${isTerm ? 16 : 10}" cy="13" r="4"/>` : ""}
+      <text class="t1" x="${W / 2}" y="${t3 ? 18 : 24}" text-anchor="middle">${mfEsc(n.id, 20)}</text>
+      <text class="t2" x="${W / 2}" y="${t3 ? 33 : 40}" text-anchor="middle">${mfEsc(t2, 26)}</text>
+      ${t3 ? `<text class="t2" x="${W / 2}" y="47" text-anchor="middle">${mfEsc(t3, 26)}</text>` : ""}
+      ${v ? `<g class="badge" transform="translate(${W - 20},-9)"><rect width="30" height="16" rx="8"/><text x="15" y="12" text-anchor="middle">×${v}</text></g>` : ""}
+      ${n.id === L.entry ? `<text class="t2" x="0" y="-6">▶ entrada</text>` : ""}</g>`;
+  }).join("");
+  const view = $("#manifestGraphView");
+  view.innerHTML = `<svg class="mg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" role="group" aria-label="Grafo ${esc(graph.id)}"><defs>${markers}</defs>${edgesSvg}${nodesSvg}</svg>`;
+  let lit = null;
+  const highlight = id => {
+    if (id === lit) return; lit = id; const g = view.firstElementChild; if (!g) return;
+    g.classList.toggle("hl", !!id); g.querySelectorAll(".on").forEach(x => x.classList.remove("on"));
+    if (!id) return;
+    g.querySelectorAll(".edge").forEach(e => { if (e.dataset.from !== id && e.dataset.to !== id) return; e.classList.add("on"); for (const end of [e.dataset.from, e.dataset.to]) g.querySelector(`.node[data-id="${CSS.escape(end)}"]`)?.classList.add("on"); });
+  };
+  const nodeAt = e => e.target?.closest?.(".node")?.dataset.id;
+  view.onmouseover = e => highlight(nodeAt(e) ?? null); view.onmouseleave = () => highlight(null);
+  view.onfocusin = e => highlight(nodeAt(e) ?? null); view.onfocusout = () => highlight(null);
+  const openNode = id => {
+    const n = byId.get(id); if (!n) return;
+    const r = n.role ? effRole(n.role) : null, outs = L.edges.filter(e => e.from === id).sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0)), ins = L.edges.filter(e => e.to === id);
+    const edgeRows = (list, other) => list.map(e => [`<span class="${L.back.has(e) ? "" : mfEdgeCls(e) === "pass" ? "ok" : mfEdgeCls(e) === "block" ? "bad" : "muted"}">${esc(mfGuard(e))}</span>`, esc(e.priority ?? 0), `<b>${esc(e[other])}</b>${L.back.has(e) ? ' <span class="pill">↺ loop</span>' : ""}`, esc(counts.get(`${e.from}->${e.to}`) ?? 0)]);
+    const ov = k => r?.overrides?.includes(k) ? ` <span class="pill warn" title="sobrescrito pelo perfil ${esc(profileId)}">perfil</span>` : "";
+    const body = modalKv([
+      ["Tipo", esc(n.type) + (L.terminal.has(id) ? ' <span class="pill">terminal</span>' : "") + (id === L.entry ? ' <span class="pill">entrada</span>' : "")],
+      ["Grafo", esc(graph.id)], ["Papel", r ? `<span class="swatch" style="background:${nodeColor(n)}"></span>${esc(n.role)}${r.baseRole ? ` <span class="muted">(base ${esc(r.baseRole)})</span>` : ""}` : null],
+      ["Modelo", r ? esc(r.model) + ov("model") : null], ["Escalonamento", r?.escalation?.length ? esc(escalationText(r)) + ov("escalation") : null],
+      ["Créditos por chamada (maxAiCredits)", r ? esc(r.maxAiCredits ?? "—") + ov("maxAiCredits") : null], ["maxCalls do nó", n.maxCalls != null ? esc(n.maxCalls) : null],
+      ["Capacidades", r?.capabilities ? mfVal(r.capabilities) : null], ["Schema de saída", r?.outputSchemaId ? esc(r.outputSchemaId) : null], ["Prompt", r?.prompt != null ? textBlock([r.prompt].flat().join("\n"), `Prompt do papel ${n.role}`) : r?.promptTemplateRef ? `<code>${esc(r.promptTemplateRef)}</code>` : null],
+      ["Ferramentas permitidas", r?.allowedTools ? mfVal(r.allowedTools) : null],
+      ["Limites efetivos", r ? `maxToolCalls ${esc(limits.maxToolCalls ?? "—")} · contextChars ${esc(limits.contextChars ?? "—")} · timeout ${dur((limits.agentTimeoutSeconds ?? NaN) * 1000)}` : null],
+      ["Visitas (execução)", visits.get(id) ? `${visits.get(id)} de no máx. ${esc(graph.maxVisits ?? "—")}` : null],
+      ["Último resultado", results.get(id) ? `<span class="${resultCls(results.get(id))}">${esc(resultText(results.get(id)))}</span>` : null],
+      ["Agora", current.has(id) ? `<span class="run">em execução (${esc(current.get(id).spec)}, visita ${esc(current.get(id).visit)})</span>` : null]])
+      + (n.type === "Gate" ? `<div class="lbl">Verificações executadas</div>` + mfTable(["Id", "Estágio", "Obrigatória", "Timeout", "Comando"], (n.verifyIds ?? []).map(v => { const d = verifyDef(v); return [`<b>${esc(v)}</b>`, esc(d?.stage), mfVal(d?.required), d?.timeoutSeconds ? dur(d.timeoutSeconds * 1000) : "—", d ? `<code>${esc([d.fileName, ...(d.arguments ?? [])].join(" "))}</code>` : '<span class="bad">não definida em verification</span>']; })) : "")
+      + `<div class="lbl">Saídas (avaliadas por prioridade)</div>` + mfTable(["Guarda", "Prioridade", "Para", "Percorrida"], edgeRows(outs, "to"))
+      + `<div class="lbl">Entradas</div>` + mfTable(["Guarda", "Prioridade", "De", "Percorrida"], edgeRows(ins, "from"));
+    openPanel({ ic:`<span style="--c:${nodeColor(n)}">${n.type === "Gate" ? IC.check : n.type === "Agent" ? IC.ai : IC.branch}</span>`, cls:"", title:`${esc(id)} <span class="muted">· ${esc(n.type)}${n.role ? ` · ${esc(n.role)}` : ""}</span>`, body },
+      () => `<h4>Configuração bruta do manifest</h4>` + modalSection("Nó", JSON.stringify(n, null, 2), true)
+        + (n.role ? modalSection(`Papel ${n.role} (roleSet ${roleSet?.id ?? "—"})`, JSON.stringify(roleSet?.roles?.find(x => x.id === n.role) ?? null, null, 2), true) : "")
+        + (n.role && profile?.roles?.find(x => x.role === n.role) ? modalSection(`Override do perfil ${profileId}`, JSON.stringify(profile.roles.find(x => x.role === n.role), null, 2), true) : "")
+        + modalSection("Arestas", JSON.stringify([...outs, ...ins], null, 2), true)
+        + ((n.verifyIds ?? []).length ? modalSection("Verificações", JSON.stringify(n.verifyIds.map(verifyDef), null, 2), true) : ""));
+  };
+  view.onclick = e => { const id = nodeAt(e); if (id) openNode(id); };
+  view.onkeydown = e => { const id = nodeAt(e); if (id && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); openNode(id); } };
+  const line = (cls, dash) => `<svg width="28" height="10" aria-hidden="true"><line x1="1" y1="5" x2="27" y2="5" class="${cls}" stroke-width="2" ${dash ? 'stroke-dasharray="4 3"' : ""}/></svg>`;
+  $("#manifestLegend").innerHTML = (roleSet?.roles ?? []).filter(r => L.nodes.some(n => n.role === r.id)).map(r => `<span><i class="swatch" style="background:${roleColor.get(r.id)}"></i>${esc(r.id)}</span>`).join("")
+    + `<span><i class="swatch" style="background:#818cf8"></i>Gate</span>`
+    + `<span>${line("", false).replace('class=""', 'stroke="var(--ok)"')}Pass / gateOk</span><span>${line("", false).replace('class=""', 'stroke="var(--bad)"')}Blocked</span>`
+    + `<span>${line("", true).replace('class=""', 'stroke="#64748b"')}senão (fallback)</span><span>${line("", false).replace('class=""', 'stroke="#a78bfa"')}↺ volta (loop)</span>`
+    + `<span><i class="swatch" style="background:var(--acc)"></i>×N visitas / travessias</span><span><i class="swatch" style="background:var(--warn)"></i>nó atual</span><span>★ sobrescrito pelo perfil</span>`;
+
+  // ---- detalhes ----
+  const det = (key, title, body, openDefault = false) => { const st = sessionStorage.getItem("mfOpen:" + key), open = st == null ? openDefault : st === "1"; return `<details data-k="${key}" ${open ? "open" : ""}><summary>${title}</summary>${body}</details>`; };
+  const specPhase = id => { const s = specs.get(id), ph = s?.state?.phase ?? (s ? "Pending" : "não iniciada"); return `<span class="${phaseCls(s?.state?.phase)}" title="${esc(ph)}">${esc(id)}</span>`; };
+  const usedBy = id => L.nodes.filter(n => n.role === id).map(n => `${esc(n.id)}${n.maxCalls != null ? ` <span class="muted">×${esc(n.maxCalls)}</span>` : ""}`).join(", ");
+  const rolesHtml = mfTable(["Papel", "Modelo", "Escalonamento", "Créditos", "Capacidades", "Ferramentas", "Nós neste grafo (maxCalls)"], (roleSet?.roles ?? []).map(x => {
+    const r = effRole(x.id);
+    return [`<span class="swatch" style="background:${roleColor.get(x.id)}"></span><b>${esc(x.id)}</b>${r.baseRole ? ` <span class="muted">← ${esc(r.baseRole)}</span>` : ""}${r.overrides.length ? ' <span class="pill warn">perfil</span>' : ""}`,
+      esc(r.model), esc(escalationText(r)) || '<span class="muted">—</span>', esc(r.maxAiCredits ?? "—"), mfVal(r.capabilities), `<span title="${esc((r.allowedTools ?? []).join("\n"))}">${(r.allowedTools ?? []).length}</span>`, usedBy(x.id) || '<span class="muted">—</span>'];
+  }));
+  const objectives = M.objectives ?? [];
+  const flow = objectives.map(o => `<div class="card"><b>${esc(o.id)}</b><div class="muted" title="${esc(o.goal)}">${mfEsc(o.goal, 140)}</div>
+      <div>grafo ${chip(o.graph ?? "—")}</div><div>${(o.specs ?? []).map(specPhase).join(" → ")}</div>
+      <div class="muted">${esc(o.creditBudget ?? "—")} cr · ${o.maxWallSeconds ? dur(o.maxWallSeconds * 1000) : "—"}${o.maxConsecutiveDiagnosticIterations != null ? ` · ${esc(o.maxConsecutiveDiagnosticIterations)} diag. seguidas` : ""}</div></div>`).join('<span class="arrow">→</span>')
+    + (M.loop ? `<span class="arrow">→</span><div class="card"><b>Proposta</b><div><code>${esc(M.loop.proposalFile ?? "—")}</code></div><div class="muted">gates: ${esc((M.loop.verifyIds ?? []).join(", "))}${M.loop.approvalRequiredFor?.length ? ` · aprovação: ${esc(M.loop.approvalRequiredFor.join(", "))}` : " · sem aprovação humana"}</div></div>
+      <span class="arrow">↺</span><div class="card loopback"><b>Próxima iteração</b><div>${esc(M.loop.idPrefix ?? "")}NN em <code>${esc(M.loop.specRoot ?? "specs")}/</code></div><div class="muted">escopo ${esc(M.loop.scope ?? "—")} · máx. ${esc(M.loop.maxIterations ?? "—")} iterações</div></div>` : "");
+  const { analysisAcceptance, ...loopRest } = M.loop ?? {};
+  const loopHtml = `<div class="flow">${flow || '<span class="muted">Sem objetivos.</span>'}</div>` + (M.loop ? mfKv(loopRest) + (analysisAcceptance?.length ? `<div class="lbl">Critérios de aceite da análise</div><ul>${analysisAcceptance.map(x => `<li>${esc(x)}</li>`).join("")}</ul>` : "") : '<span class="muted">Sem bloco loop.</span>');
+  const profileOf = id => profiles.find(([, p]) => p.specs?.includes(id))?.[0];
+  const specsHtml = mfTable(["Spec", "Depende de", "Critérios", "Verificações", "Perfil", "Grafo", "Raízes graváveis"], (M.specs ?? []).map(s => [
+    `<b>${specPhase(s.id)}</b>${s.id === spec ? ' <span class="pill">selecionada</span>' : ""}`, (s.dependencies ?? []).map(specPhase).join(", ") || '<span class="muted">—</span>',
+    (s.criteria ?? []).map(c => `<span class="pill" title="${esc(c.description)}">${esc(c.id)}</span>`).join(" "), esc([...new Set((s.criteria ?? []).flatMap(c => c.verifyIds ?? []))].join(", ")),
+    esc(profileOf(s.id) ?? "—"), esc(M.specProfiles?.[profileOf(s.id)]?.graph ?? (M.objectives ?? []).find(o => o.specs?.includes(s.id))?.graph ?? M.execution?.defaultGraph ?? "—"), esc((s.writableRoots ?? []).join(", "))]));
+  const profilesHtml = mfTable(["Perfil", "Grafo", "Specs", "contextChars", "maxToolCalls", "Créditos", "Papéis sobrescritos"], profiles.map(([id, p]) => [
+    `<b>${esc(id)}</b>${id === profileId ? ' <span class="pill">ativo na vista</span>' : ""}`, esc(p.graph), (p.specs ?? []).map(specPhase).join(", ") || '<span class="muted">—</span>', esc(p.contextChars ?? "—"), esc(p.maxToolCalls ?? "—"), esc(p.creditBudget ?? "—"),
+    (p.roles ?? []).map(o => `<b>${esc(o.role)}</b>: ${esc(o.model ?? "")} ${o.maxAiCredits != null ? `${esc(o.maxAiCredits)} cr` : ""}${o.escalation?.length ? ` <span class="muted">(${esc(escalationText(o))})</span>` : ""}`).join("<br>") || '<span class="muted">—</span>']));
+  const complex = new Set(["specs", "verification", "roleSets", "graphs", "middleware", "mcpServers", "objectives", "specProfiles", "loop", "prompts"]);
+  const globals = Object.fromEntries(Object.entries(M).filter(([key]) => !complex.has(key)));
+  const { nodes:_n, edges:_e, ...graphMeta } = graph;
+  const limitsHtml = `<div class="lbl">Grafo ${esc(graph.id)}</div>${mfKv(graphMeta)}<div class="lbl">Globais, execução, paralelismo e meta-política</div>${mfKv(globals)}`
+    + `<div class="lbl">Middleware (ordem)</div>${(M.middleware ?? []).map((m, i) => `${i ? " → " : ""}${chip(m.name ?? JSON.stringify(m), JSON.stringify(m))}`).join("") || '<span class="muted">—</span>'}`;
+  const usedInGraph = id => L.nodes.filter(n => (n.verifyIds ?? []).includes(id)).map(n => n.id).join(", ");
+  const verifyHtml = mfTable(["Id", "Estágio", "Obrigatória", "Timeout", "Comando", "Nós neste grafo"], (M.verification ?? []).map(v => [`<b>${esc(v.id)}</b>`, esc(v.stage ?? "—"), mfVal(v.required), v.timeoutSeconds ? dur(v.timeoutSeconds * 1000) : "—", `<code>${esc([v.fileName, ...(v.arguments ?? [])].join(" "))}</code>`, esc(usedInGraph(v.id)) || '<span class="muted">—</span>']));
+  const mcpHtml = mfTable(["Servidor", "Tipo", "Ferramentas", "Comando / URL", "Timeout"], Object.entries(M.mcpServers ?? {}).map(([id, s]) => [`<b>${esc(id)}</b>`, esc(s.type), mfVal(s.tools), `<code>${esc(s.url ?? [s.command, ...(s.args ?? [])].join(" "))}</code>`, s.timeoutMs ? dur(s.timeoutMs) : "—"]));
+  const promptEntries = Object.entries(M.prompts ?? {}).sort(([a], [b]) => a.localeCompare(b));
+  const promptsHtml = (promptEntries.length ? mfTable(["Chave", "Template"], promptEntries.map(([key, text]) => [`<b>${esc(key)}</b>`, textBlock([text].flat().join("\n"), `Template ${key}`)]))
+    : '<span class="muted">Nenhuma sobrescrita: os agentes usam os templates padrão da engine.</span>')
+    + (mfEntry.files?.length > 1 ? `<div class="lbl">Arquivos do manifest (mesclados em ordem)</div>${mfEntry.files.map(f => chip(f)).join(" ")}` : "");
+  const detailsEl = $("#manifestDetails");
+  detailsEl.innerHTML = det("roles", `Papéis <span class="muted">(roleSet ${esc(roleSet?.id ?? "—")}${profileId ? ` + perfil ${esc(profileId)}` : ""})</span>`, rolesHtml, true)
+    + det("loop", `Fluxo de objetivos e loop <span class="muted">(${objectives.length} objetivo(s)${M.loop ? `, máx. ${esc(M.loop.maxIterations ?? "—")} iterações` : ""})</span>`, loopHtml, true)
+    + det("specs", `Specs e dependências <span class="muted">(${(M.specs ?? []).length})</span>`, specsHtml)
+    + det("profiles", `Perfis de spec <span class="muted">(${profiles.length})</span>`, profilesHtml)
+    + det("limits", "Limites, execução e middleware", limitsHtml)
+    + det("verify", `Verificações (gates) <span class="muted">(${(M.verification ?? []).length})</span>`, verifyHtml)
+    + det("mcp", `Servidores MCP <span class="muted">(${Object.keys(M.mcpServers ?? {}).length})</span>`, mcpHtml)
+    + det("prompts", `Templates de prompt e arquivos <span class="muted">(${promptEntries.length} sobrescrita(s)${mfEntry.files?.length > 1 ? `, ${mfEntry.files.length} arquivos` : ""})</span>`, promptsHtml)
+    + det("raw", "Manifest bruto (JSON)", textBlock(JSON.stringify(M, null, 2), "Manifest bruto", true));
+  if (!detailsEl._bound) { detailsEl._bound = true; detailsEl.addEventListener("toggle", e => { const key = e.target?.dataset?.k; if (key) sessionStorage.setItem("mfOpen:" + key, e.target.open ? "1" : "0"); }, true); }
+}
+
+function openStep(x) {
+  const g = x.src, isEvent = x.step === "event", tail = (s, n) => { s = String(s ?? ""); return s.length > n ? "…" + s.slice(-n) : s; };
+  const color = { gate:"#818cf8", decision:"var(--warn)", event:"#94a3b8" }[x.step === "event" ? "event" : x.kind === "Gate" ? "gate" : "decision"];
+  const body = modalKv([
+    ["Tipo", isEvent ? `${esc(x.where)} <span class="muted">(${esc(x.kind)})</span>` : esc(x.kind)],
+    ["Spec", esc(x.spec)], ["Tentativa", x.attempt != null ? esc(x.attempt) : null],
+    ["Grafo", !isEvent ? esc(g.graph) : g.data?.graph ? esc(g.data.graph) : null], ["Nó", isEvent ? (x.node ? esc(x.node) : null) : `${esc(x.where)} <span class="muted">visita ${esc(g.visit)}</span>`],
+    ["Execução", `<code>${esc(g.runId)}</code>`],
+    ["Quando", `${hm(x.start)}${x.duration ? ` → ${hm(x.end)} · <b>${dur(x.duration)}</b>` : ""}${x.running ? ' <span class="run">em execução</span>' : ""}`],
+    ["Veredito", `<span class="${verdictCls(x.verdict)}">${esc(x.verdict)}</span>`],
+    ["gateOk / exitCode", !isEvent && (g.gateOk != null || g.exitCode != null) ? `${esc(g.gateOk ?? "—")} / ${esc(g.exitCode ?? "—")}` : null],
+    ["Outcome", !isEvent && g.outcome ? esc(g.outcome) : null], ["Parada", !isEvent && g.stopReason ? esc(g.stopReason) : null],
+    ["Resumo", isEvent ? esc(x.summary) : null], ["Entrada (do passo anterior)", !isEvent && g.summary ? esc(g.summary) : null]])
+    + (x.commands.length ? `<div class="lbl">Comandos de verificação</div>` + x.commands.map(c => `<div class="lbl"><b class="${c.exitCode === 0 && !c.timedOut ? "ok" : "bad"}">${esc(c.id)}</b> · exit ${esc(c.exitCode)}${c.timedOut ? ' · <span class="bad">timeout</span>' : ""} · ${num(String(c.output ?? "").length, 0)} chars</div>${textBlock(tail(c.output, 1500), `Saída de ${c.id}`, true)}`).join("") : "");
+  // Execuções do script de gate (runs/gates/<gateRun>/) que ocorreram durante este nó Gate.
+  const runsIn = !isEvent && x.kind === "Gate" ? gateList.filter(r => r.start >= x.start - 15000 && r.start <= (x.end || Date.now()) + 15000) : [];
+  const gateLogs = runsIn.map(r => `<div class="lbl"><b class="${stepStatusCls(r.state)}">${esc(r.state)}</b> <code>${esc(r.id)}</code> · ${dur(r.ms)} · ${r.steps.size} etapa(s)${r.logDir ? ` · <code>${esc(r.logDir)}</code>` : ""}</div>`
+    + (r.logText ? textBlock(lastLines(r.logText, 40), `gate.log ${r.id}`, true) : "")).join("");
+  openPanel({ ic:`<span style="--c:${color}">${isEvent ? IC.info : x.kind === "Gate" ? IC.check : IC.branch}</span>`, cls:"", title:`${esc(isEvent ? x.where : `${x.kind} ${x.where}`)} <span class="muted">· ${esc(x.spec)}</span>`, body:body + (gateLogs ? `<h4>Execução do gate (runs/gates)</h4>${gateLogs}` : "") },
+    () => (x.commands.length ? `<h4>Saídas completas</h4>` + x.commands.map(c => modalSection(`${c.id} (exit ${c.exitCode})`, String(c.output ?? ""), true)).join("") : "")
+      + runsIn.filter(r => r.logText).map(r => modalSection(`${r.log} (completo)`, r.logText, true)).join("")
+      + `<h4>Evento bruto</h4>` + modalSection(isEvent ? x.kind : "NodeEntered/NodeCompleted", JSON.stringify(g, null, 2), true));
+}
+
+// Logs padronizados do gate (runs/gates/<gateRun>/): gate.log (saída completa), <etapa>.log e summary.json.
+function openGateLog(g, s) {
+  const text = s ? (s.stepLogText ?? s.tail) : g.logText, path = s ? (s.stepLog ?? s.log) : g.log, x = s ?? g, errors = s ? s.errors : g.summaryJson?.errors;
+  const body = modalKv([
+    ["Execução do gate", `<code>${esc(g.id)}</code>${g.mode ? ` <span class="muted">(${esc(g.mode)})</span>` : ""}`],
+    ["Etapa", s ? `${esc(s.name)} <span class="muted">${esc(s.kind ?? "")}${s.key ? " · " + esc(s.key) : ""}</span>` : null],
+    ["Status", `<span class="${stepStatusCls(s ? s.status : g.state)}">${esc(s ? s.status : g.state)}</span>${x.exitCode != null ? ` <span class="muted">exit ${esc(x.exitCode)}</span>` : ""}`],
+    ["Quando", `${hm(x.start)} · <b>${dur(x.ms)}</b>`],
+    ["Comando", s?.command ? `<code>${esc(s.command)}</code>` : null],
+    ["Arquivo", path ? `<code>${esc(path)}</code>` : null],
+    ["Pasta do gate", g.logDir ? `<code>${esc(g.logDir)}</code>` : null],
+    ["Resumo", s?.summary ? esc(s.summary) : null], ["Erros", errors?.length ? esc(errors.join("; ")) : null]])
+    + (text ? modalSection(`Log (últimas 120 de ${num(String(text).split("\n").length, 0)} linhas)`, lastLines(text, 120), true)
+      : `<div class="muted">Sem log padronizado para ${s ? "esta etapa" : "este gate"} (gate anterior ao padrão runs/gates/&lt;gateRun&gt;/ ou fora da janela servida).</div>`)
+    + (!s && g.summaryJson?.steps?.length ? `<div class="lbl">Etapas (summary.json)</div><table class="kv">${g.summaryJson.steps.map(y => `<tr><td><span class="${stepStatusCls(y.status)}">${esc(y.status)}</span></td><td>${esc(y.name ?? y.step)} <span class="muted">${esc(y.kind ?? "")} · ${dur((y.seconds ?? 0) * 1000)}</span></td><td class="muted">${esc(y.errors?.length ? y.errors.join("; ") : y.summary ?? "")}</td></tr>`).join("")}</table>` : "");
+  openPanel({ ic:`<span style="--c:#818cf8">${IC.check}</span>`, cls:"", title:`${s ? esc(s.name) : "Gate"} <span class="muted">· ${esc(g.id)}</span>`, body },
+    text || (!s && g.summaryJson) ? () => modalSection(`${path ?? "log"} (completo)`, String(text ?? ""), true) + (!s && g.summaryJson ? modalSection("summary.json", JSON.stringify(g.summaryJson, null, 2), true) : "") : null);
+}
+
 function renderActivity() {
   const now = Date.now();
   const running = gateList.flatMap(g => [...g.steps.values()].filter(s => s.running));
@@ -666,6 +1172,9 @@ function renderActivity() {
 
   const g = gateRuns.get(gateSel.value) ?? gateList[0];
   const steps = g ? [...g.steps.values()].sort((a, b) => a.start - b.start) : [];
+  $("#gateHead").innerHTML = g ? `<span class="${stepStatusCls(g.state)}">${esc(g.state)}</span> <code>${esc(g.id)}</code> · ${hm(g.start)} · ${dur(g.ms)}${g.logDir ? ` · <code>${esc(g.logDir)}</code>` : ""}
+    <button type="button" id="gateLogBtn">ver log do gate</button> <span class="muted">· clique numa etapa para ver o log dela</span>` : "";
+  if (g) $("#gateLogBtn").onclick = () => openGateLog(g);
   const maxMs = Math.max(1, ...steps.map(s => s.ms));
   table($("#steps"), [
     { k:"st", h:"Início", v:s => s.start, f:s => hm(s.start) },
@@ -676,8 +1185,9 @@ function renderActivity() {
     { k:"pr", h:"Progresso", num:true, v:s => s.pct ?? -1, f:s => Number.isFinite(s.pct) ? `${s.done}/${s.total} <span class="muted">${num(s.pct, 0)}%</span>` : "—" },
     { k:"to", h:"Timeout", num:true, v:s => s.timeoutSeconds ?? 0, f:s => s.timeoutSeconds ? dur(s.timeoutSeconds * 1000) : "—" },
     { k:"in", h:"Resumo / última linha / erros", wrap:true, v:s => s.summary ?? s.lastLine ?? "",
-      f:s => esc(s.errors?.length ? s.errors.join("; ") : s.summary ?? s.lastLine ?? "") + (s.tail ? `<details><summary class="muted">log</summary><pre>${esc(lastLines(s.tail, 60))}</pre></details>` : "") },
-  ], steps);
+      f:s => esc(s.errors?.length ? s.errors.join("; ") : s.summary ?? s.lastLine ?? "") },
+    { k:"lg", h:"Log", v:s => s.stepLog ?? s.log ?? "", f:s => s.stepLogText || s.tail ? `<span class="muted">${num(String(s.stepLogText ?? s.tail).split("\n").length, 0)} linhas</span>` : "—" },
+  ], steps, s => openGateLog(g, s));
   $("#steps").hidden = !steps.length;
 
   $("#orphans").innerHTML = orphans.length ? `<div class="muted" style="margin-top:8px">Logs de experimentos sem registro de término (gate anterior à instrumentação):</div>`
@@ -693,6 +1203,10 @@ function render() {
   const spec = specSel.value, role = roleSel.value;
   const inSpec = a => !spec || a.spec === spec;
   const list = [...agents.values()].filter(a => inSpec(a) && (!role || a.role === role)).sort((a, b) => b.start - a.start);
+  const kindOf = x => x.step === "event" ? "event" : x.step ? (x.kind === "Gate" ? "gate" : "decision") : "agent";
+  const kindsOn = new Set((sessionStorage.getItem("stepKinds") ?? "agent,gate,decision,event").split(",").filter(Boolean));
+  const stepList = [...list, ...steps.filter(x => inSpec(x) && (!role || x.role === role))].filter(x => kindsOn.has(kindOf(x))).sort((a, b) => b.start - a.start);
+  const gateMs = id => steps.filter(x => x.spec === id && x.kind === "Gate").reduce((m, x) => m + x.duration, 0);
 
   // specs
   table($("#specs"), [
@@ -702,31 +1216,41 @@ function render() {
     { k:"cr", h:"Créditos", num:true, v:s => s.credits.reduce((x, c) => x + (c.charged || 0), 0), f:s => num(s.credits.reduce((x, c) => x + (c.charged || 0), 0)) },
     { k:"ag", h:"Agentes", num:true, v:s => [...agents.values()].filter(a => a.spec === s.id).length },
     { k:"tm", h:"Tempo de agentes", num:true, v:s => [...agents.values()].filter(a => a.spec === s.id).reduce((x, a) => x + a.duration, 0), f:s => dur([...agents.values()].filter(a => a.spec === s.id).reduce((x, a) => x + a.duration, 0)) },
-    { k:"gt", h:"Tempo de gates", num:true, v:s => s.verifications.reduce((x, v) => x + v.gates.reduce((y, g) => y + (g.elapsedMs || 0), 0), 0), f:s => dur(s.verifications.reduce((x, v) => x + v.gates.reduce((y, g) => y + (g.elapsedMs || 0), 0), 0)) },
+    { k:"gt", h:"Tempo de gates", num:true, v:s => s.verifications.reduce((x, v) => x + v.gates.reduce((y, g) => y + (g.elapsedMs || 0), 0), 0) + gateMs(s.id), f:s => dur(s.verifications.reduce((x, v) => x + v.gates.reduce((y, g) => y + (g.elapsedMs || 0), 0), 0) + gateMs(s.id)) },
     { k:"fi", h:"Findings", num:true, v:s => s.state?.findings?.length ?? 0 },
     { k:"ms", h:"Mensagem", wrap:true, v:s => s.state?.message ?? "" },
   ], D.specs.map(s => ({ ...s, __sel:s.id === spec })), s => { specSel.value = s.id; selected = null; sync(); });
 
   renderActivity();
+  renderManifest(spec);
 
-  // agentes
-  const maxDur = Math.max(1, ...list.map(a => a.duration));
+  // passos: agentes + gates/decisões + eventos da engine
+  const KIND_LABEL = { agent:"agentes", gate:"gates", decision:"decisões", event:"eventos da engine" };
+  const kindCount = k => [...list, ...steps.filter(x => inSpec(x) && (!role || x.role === role))].filter(x => kindOf(x) === k).length;
+  $("#stepKinds").innerHTML = "Mostrar: " + Object.entries(KIND_LABEL).map(([k, label]) => `<label><input type="checkbox" data-k="${k}" ${kindsOn.has(k) ? "checked" : ""}> ${label} <span class="muted">(${kindCount(k)})</span></label>`).join(" ");
+  $("#stepKinds").onchange = e => { const k = e.target?.dataset?.k; if (!k) return; e.target.checked ? kindsOn.add(k) : kindsOn.delete(k); sessionStorage.setItem("stepKinds", [...kindsOn].join(",")); render(); };
+  const maxDur = Math.max(1, ...stepList.map(a => a.duration));
+  const stepTag = x => `<span class="stepk ${kindOf(x)}">${esc(x.step === "event" ? "Engine" : x.kind)}</span>`;
+  const ag = (x, f, other = "—") => x.step ? other : f();
   table($("#agents"), [
     { k:"st", h:"Início", v:a => a.start, f:a => hm(a.start) },
     ...(spec ? [] : [{ k:"sp", h:"Spec", v:a => a.spec }]),
-    { k:"tn", h:"Tent.", num:true, v:a => a.attempt },
-    { k:"ro", h:"Papel", v:a => a.role, f:a => `${esc(a.role)}${a.graph ? ` <span class="muted">· ${esc(a.graph.where)} #${esc(a.graph.visit)}</span>` : ""}` },
-    { k:"mo", h:"Modelo", v:a => a.model },
+    { k:"tn", h:"Tent.", num:true, v:a => a.attempt ?? 0, f:a => esc(a.attempt ?? "—") },
+    { k:"ro", h:"Passo", v:a => a.role, f:a => a.step === "event" ? `${stepTag(a)} ${esc(a.where)}${a.node ? ` <span class="muted">· ${esc(a.node)}</span>` : ""}`
+        : a.step ? `${stepTag(a)} ${esc(a.where)} <span class="muted">#${esc(a.src.visit)}</span>`
+        : `${esc(a.role)}${a.graph ? ` <span class="muted">· ${esc(a.graph.where)} #${esc(a.graph.visit)}</span>` : ""}` },
+    { k:"mo", h:"Modelo / detalhe", wrap:true, v:a => a.step ? a.summary ?? a.commands.map(c => c.id).join(", ") : a.model,
+      f:a => a.step === "event" ? `<span class="muted" title="${esc(a.summary)}">${esc(mfShort(a.summary, 90))}</span>` : a.step ? (a.commands.length ? a.commands.map(c => `<span class="${c.exitCode === 0 && !c.timedOut ? "ok" : "bad"}">${esc(c.id)}</span>`).join(", ") : '<span class="muted">—</span>') : esc(a.model) },
     { k:"ve", h:"Veredito", v:a => a.verdict, f:a => `<span class="${verdictCls(a.verdict)}">${esc(a.verdict)}</span>` },
-    { k:"du", h:"Duração", num:true, v:a => a.duration, f:a => `${dur(a.duration)} <span class="hbar" style="width:${Math.round(60 * a.duration / maxDur)}px"></span>` },
-    { k:"tc", h:"Chamadas", num:true, v:a => a.calls.length },
-    { k:"fa", h:"Falhas", num:true, v:a => a.failed, f:a => a.failed ? `<span class="bad">${a.failed}</span>` : "0" },
-    { k:"tt", h:"Em ferramentas", num:true, v:a => a.toolMs, f:a => `${dur(a.toolMs)} <span class="muted">${pct(a.toolMs, a.duration)}</span>` },
-    { k:"th", h:"Fora de ferramentas", num:true, v:a => a.thinkMs, f:a => `${dur(a.thinkMs)} <span class="muted">${pct(a.thinkMs, a.duration)}</span>` },
-    { k:"lm", h:"LLM (req.)", num:true, v:a => a.llmMs, f:a => a.llm.length ? `${dur(a.llmMs)} <span class="muted">${a.llm.length}×</span>` : `<span class="muted">sem sessão</span>` },
-    { k:"tk", h:"Tokens in/out", num:true, v:a => a.tokIn, f:a => a.llm.length ? `${num(a.tokIn / 1000, 0)}k / ${num(a.tokOut / 1000, 1)}k` : "—" },
-    { k:"cr", h:"Créditos", num:true, v:a => a.credit?.charged ?? NaN, f:a => `${num(a.credit?.charged)}<span class="muted"> / ${num(a.limit)}</span>` },
-  ], list.map(a => ({ ...a, __sel:a.id === selected })), a => { selected = a.id; sync(); $("#detail").scrollIntoView({ behavior:"smooth" }); });
+    { k:"du", h:"Duração", num:true, v:a => a.duration, f:a => a.step === "event" && !a.duration ? '<span class="muted">instantâneo</span>' : `${dur(a.duration)} <span class="hbar" style="width:${Math.round(60 * a.duration / maxDur)}px"></span>` },
+    { k:"tc", h:"Chamadas", num:true, v:a => a.step ? a.commands.length : a.calls.length, f:a => a.step === "node" ? `${a.commands.length} <span class="muted">cmd</span>` : a.step ? "—" : String(a.calls.length) },
+    { k:"fa", h:"Falhas", num:true, v:a => a.failed, f:a => a.failed ? `<span class="bad">${a.failed}</span>` : a.step === "event" ? "—" : "0" },
+    { k:"tt", h:"Em ferramentas", num:true, v:a => a.step ? -1 : a.toolMs, f:a => ag(a, () => `${dur(a.toolMs)} <span class="muted">${pct(a.toolMs, a.duration)}</span>`) },
+    { k:"th", h:"Fora de ferramentas", num:true, v:a => a.step ? -1 : a.thinkMs, f:a => ag(a, () => `${dur(a.thinkMs)} <span class="muted">${pct(a.thinkMs, a.duration)}</span>`) },
+    { k:"lm", h:"LLM (req.)", num:true, v:a => a.step ? -1 : a.llmMs, f:a => ag(a, () => a.llm.length ? `${dur(a.llmMs)} <span class="muted">${a.llm.length}×</span>` : `<span class="muted">sem sessão</span>`) },
+    { k:"tk", h:"Tokens in/out", num:true, v:a => a.step ? -1 : a.tokIn, f:a => ag(a, () => a.llm.length ? `${num(a.tokIn / 1000, 0)}k / ${num(a.tokOut / 1000, 1)}k` : "—") },
+    { k:"cr", h:"Créditos", num:true, v:a => a.step ? -1 : a.credit?.charged ?? NaN, f:a => ag(a, () => `${num(a.credit?.charged)}<span class="muted"> / ${num(a.limit)}</span>`) },
+  ], stepList.map(a => ({ ...a, __sel:a.id === selected })), a => { if (a.step) return openStep(a); selected = a.id; sync(); $("#detail").scrollIntoView({ behavior:"smooth" }); });
 
   // detalhe
   const det = $("#detail"); const a = agents.get(selected);
@@ -756,7 +1280,7 @@ function render() {
       <div class="bar">${a.calls.map(c => `<span class="${esc(c.effect)} ${c.status === "falhou" ? "fail" : ""}" title="${esc(c.name)} ${esc(c.target ?? "")} · ${dur(c.ms)}" style="${pos(c.start, c.end)}"></span>`).join("")}</div>
       <div class="muted">Requisições ao LLM</div>
       <div class="bar">${a.llm.map(l => `<span class="LLM" title="${esc(l.model)} · ${dur(l.ms)} · TTFT ${dur(l.ttft)} · in ${l.input} / out ${l.output}" style="${pos(l.start, l.end)}"></span>`).join("")}</div>
-      <div class="legend muted"><span><i style="background:var(--read)"></i>Read</span><span><i style="background:var(--write)"></i>Write</span><span><i style="background:var(--compute)"></i>Compute/script</span><span><i style="background:var(--submit)"></i>submit</span><span><i style="background:var(--meta)"></i>catálogo/web</span><span><i style="background:var(--llm)"></i>LLM</span><span><i style="background:var(--bad)"></i>falhou</span></div>
+      <div class="legend muted">${CATEGORIES.map(([id, label]) => `<span class="${id}"><i style="background:var(--c)"></i>${esc(label)}</span>`).join("")}<span><i style="background:var(--bad)"></i>falhou</span></div>
       <div class="tabs"><button data-v="conv" class="${view === "conv" ? "on" : ""}">Conversa</button><button data-v="commands" class="${view === "commands" ? "on" : ""}">Scripts/terminal (${commandCalls.length})</button><button data-v="timeline" class="${view === "timeline" ? "on" : ""}">Linha do tempo</button><button data-v="reason" class="${view === "reason" ? "on" : ""}">Raciocínio</button><button data-v="table" class="${view === "table" ? "on" : ""}">Tabela</button>
         <label class="muted"><input type="checkbox" id="showLlm" ${showLlm ? "checked" : ""}> requisições LLM</label>
         <button id="expandAll">expandir/recolher tudo</button></div>
@@ -770,7 +1294,12 @@ function render() {
     $("#expandAll").onclick = () => { const ds = [...det.querySelectorAll("#conv details, #commands details, #reason details")]; const open = !ds.some(d => d.open); ds.forEach(d => d.open = open); };
     if (view === "conv") $("#conv").innerHTML = conversation(a, timeline);
     if (view === "commands") $("#commands").innerHTML = commandView(commandCalls, a.start);
-    if (view === "timeline") $("#timeline").innerHTML = timelineView(a, timeline);
+    if (view === "timeline") {
+      const tl = $("#timeline"); tl.innerHTML = timelineView(a, timeline);
+      const pick = e => { const r = e.target.closest(".wfrow[data-i]"); if (r) openItem(a, timeline[+r.dataset.i]); };
+      tl.onclick = pick;
+      tl.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pick(e); } };
+    }
     if (view === "reason") $("#reason").innerHTML = reasonView(a);
     let n = 0;
     const rows = timeline.map(x => {
@@ -803,7 +1332,7 @@ function render() {
   const maxTotal = Math.max(1, ...tools.map(x => x.total));
   table($("#tools"), [
     { k:"nm", h:a ? "Ferramenta (agente selecionado)" : "Ferramenta", v:x => x.name },
-    { k:"ef", h:"Efeito", v:x => x.effect },
+    { k:"ef", h:"Categoria", v:x => x.effect, f:x => `<span class="${esc(x.effect)}"><i style="display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:4px;background:var(--c, var(--mut))"></i>${esc(catLabel(x.effect))}</span>` },
     { k:"n", h:"Chamadas", num:true, v:x => x.n },
     { k:"fa", h:"Falhas", num:true, v:x => x.fail, f:x => x.fail ? `<span class="bad">${x.fail}</span>` : "0" },
     { k:"to", h:"Total", num:true, v:x => x.total, f:x => `${dur(x.total)} <span class="hbar" style="width:${Math.round(60 * x.total / maxTotal)}px"></span>` },

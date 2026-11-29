@@ -9,7 +9,7 @@ public sealed class Engine(IAgentRunner agents, IVerifier verifier, ILocalDecisi
 
     public static Manifest Load(string path)
     {
-        var manifest = Json.Decode<Manifest>(File.ReadAllText(path));
+        var manifest = ManifestSources.Read(path);
         manifest = manifest with { Workspace = Path.GetFullPath(manifest.Workspace, Path.GetDirectoryName(Path.GetFullPath(path))!) };
         return ManifestComposition.Resolve(manifest);
     }
@@ -27,7 +27,7 @@ public sealed class Engine(IAgentRunner agents, IVerifier verifier, ILocalDecisi
         if (commands.Count != m.Verification.Length || !m.Verification.Any(c => c.Required)) throw new InvalidDataException("Gates obrigatórios ausentes/duplicados.");
         foreach (var c in m.Verification) if (string.IsNullOrWhiteSpace(c.FileName) || c.TimeoutSeconds < 1) throw new InvalidDataException("Comando inválido.");
         foreach (var file in m.AuthorityFiles) if (!File.Exists(Paths.Inside(m.Workspace, file))) throw new FileNotFoundException(file);
-        RolePolicy.Validate(m); SpecProfilePolicy.Validate(m); ExternalGate.Validate(m); ValidateLocalDecision(m.LocalDecision); McpPolicy.Validate(m);
+        RolePolicy.Validate(m); SpecProfilePolicy.Validate(m); ExternalGate.Validate(m); ValidateLocalDecision(m.LocalDecision); McpPolicy.Validate(m); PromptTemplates.Validate(m);
         var external = (m.ExternalPrerequisites ?? []).Select(e => e.SpecId).ToHashSet(StringComparer.Ordinal);
         var byId = m.Specs.ToDictionary(s => s.Id, StringComparer.Ordinal);
         if (byId.Count != m.Specs.Length) throw new InvalidDataException("Spec duplicada.");

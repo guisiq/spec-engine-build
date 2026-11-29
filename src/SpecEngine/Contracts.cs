@@ -12,7 +12,11 @@ public sealed record LoopMiddlewareDefinition(string Name, bool Enabled = true, 
 public sealed record SpecDefinition(string Id, string Scope, string[] Dependencies, string[] Inputs, Criterion[] Criteria, string? Parent = null, string[]? WritableRoots = null);
 public sealed record ObjectiveDefinition(string Id, string Goal, string Graph, string[] Specs, decimal? CreditBudget = null, int? MaxWallSeconds = null, string? PostObjectiveGraph = null, int? MaxConsecutiveDiagnosticIterations = null, string? WorkloadProfile = null, string? TaskFamily = null, string? RunId = null);
 public sealed record GraphModule(string[]? Imports, RoleSetDefinition[]? RoleSets, GraphDefinition[]? Graphs, LoopMiddlewareDefinition[]? Middleware);
-public sealed record RoleSettings(Role Role, string Model, decimal? MaxAiCredits = null, bool Experimental = false, ModelStep[]? Escalation = null);
+public sealed record RoleSettings(Role Role, string Model, decimal? MaxAiCredits = null, bool Experimental = false, ModelStep[]? Escalation = null, string? RoleId = null, string? RoleInstructions = null)
+{
+    // Papel customizado (baseRole): id próprio do manifesto; o enum Role é só o comportamento herdado.
+    public string Name => RoleId ?? Role.ToString();
+}
 public sealed record ModelStep(int AfterCalls, string Model, decimal? MaxAiCredits = null);
 public sealed record ExternalPrerequisite(string SpecId, string StatusFile, string StateFile, string? Handoff = null);
 public sealed partial record Manifest(string Workspace, string[] AuthorityFiles, SpecDefinition[] Specs, CommandSpec[] Verification, string[] WritableRoots, int MaxAttempts = 3, int ContextChars = 48000, int AgentTimeoutSeconds = 900, string Model = "", string CopilotPath = "copilot", string? SandboxImage = null, RoleSettings[]? Roles = null, decimal? CreditBudget = null, int AnalyzeEvery = 0, int MaxAnalystRuns = 5, string? RepairPromotionModel = null, int RepairPromotionAfter = 0, ExternalPrerequisite[]? ExternalPrerequisites = null, string[]? SnapshotExclude = null, int AddendumTimeoutSeconds = 600, int MaxToolCalls = 100, LocalDecisionSettings? LocalDecision = null, int AnalystTunedAfter = 3, bool AutoCommit = false, Dictionary<string, McpServerSettings>? McpServers = null, LoopSettings? Loop = null, string[]? HandoffHeadings = null, Dictionary<string, SpecProfile>? SpecProfiles = null, RoleSetDefinition[]? RoleSets = null, GraphDefinition[]? Graphs = null, LoopMiddlewareDefinition[]? Middleware = null, string[]? HashIgnore = null, string[]? Imports = null, ObjectiveDefinition[]? Objectives = null, int MaxSubgraphDepth = 8, int? MaxConsecutiveDiagnosticIterations = null, ParallelismDefinition? Parallelism = null);
@@ -20,6 +24,8 @@ public sealed partial record Manifest
 {
     public JsonElement? MetaPolicy { get; init; }
     public ExecutionSettings? Execution { get; init; }
+    /// <summary>Sobrescreve os templates de prompt dos agentes (ver <see cref="PromptTemplates.Slots"/>).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public Dictionary<string, PromptText>? Prompts { get; init; }
 }
 public enum ExecutionMode { Standard, Graph }
 public enum ExternalEditPolicy { Block, Warn }

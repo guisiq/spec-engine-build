@@ -16,15 +16,15 @@ public sealed partial class CopilotRunner(Manifest manifest,bool webEnabled):IAg
   var available=functions.Select(function=>function.Name).ToList();functions=functions.Select(CopilotAgentTools.VisibleFailures).ToList();var mcp=webEnabled?McpServers(manifest):null;if(webEnabled)available.AddRange(["web_search","web_fetch"]);if(mcp is not null)available.AddRange(McpToolNames(manifest));
   await using var session=await client.CreateSessionAsync(new SessionConfig{Model=settings.Model,WorkingDirectory=runtime,Tools=functions,AvailableTools=available,McpServers=mcp,EnableExperimentalMode=settings.Experimental,SessionLimits=guard.SessionLimit is{}credits?new SessionLimitsConfig{MaxAiCredits=credits}:null,OnPermissionRequest=(permission,_)=>Task.FromResult(permission.ManagedApprovalRequired is true?PermissionDecision.Reject("Aprovação gerenciada exigida; execução autônoma bloqueada."):submission.SubmitOnly&&permission is not PermissionRequestCustomTool?PermissionDecision.Reject(CopilotSubmission.ReservedMessage):permission switch{PermissionRequestCustomTool=>PermissionDecision.ApproveOnce(),PermissionRequestUrl url when webEnabled&&IsPublicUrl(url.Url)=>PermissionDecision.ApproveOnce(),PermissionRequestMcp tool when webEnabled&&McpAllowed(manifest,tool.ServerName,tool.ToolName)=>PermissionDecision.ApproveOnce(),_=>PermissionDecision.Reject("Use as ferramentas controladas da engine.")})},ct);
   var reserve=Task.CompletedTask;
-  using var usageEvents=session.On<AssistantUsageEvent>(usage=>{if(!guard.Record(usage.Data.CopilotUsage?.TotalNanoAiu)||submission.HasResult||submission.SubmitOnly)return;submission.SubmitOnly=true;tools.Event("AgentSubmitReserved",new{role=request.Role.ToString(),model=settings.Model,spent=guard.Spent,limit=guard.Limit});reserve=InterjectAsync(session,ReservePrompt(request.Spec),ct);});
+  using var usageEvents=session.On<AssistantUsageEvent>(usage=>{if(!guard.Record(usage.Data.CopilotUsage?.TotalNanoAiu)||submission.HasResult||submission.SubmitOnly)return;submission.SubmitOnly=true;tools.Event("AgentSubmitReserved",new{role=settings.Name,model=settings.Model,spent=guard.Spent,limit=guard.Limit});reserve=InterjectAsync(session,ReservePrompt(request),ct);});
   await session.SendAndWaitAsync(new MessageOptions{Prompt=Prompt(request,webEnabled,mcp)},TimeSpan.FromSeconds(manifest.AgentTimeoutSeconds),ct);await reserve;
   var attempts=0;
   while(!submission.HasResult&&attempts<RecoveryAttempts)
   {
    attempts++;submission.SubmitOnly=true;
    if(guard.RecoveryLimit(attempts) is{}raised)await session.Rpc.Options.UpdateAsync(sessionLimits:new SessionLimitsConfig{MaxAiCredits=raised},cancellationToken:ct);
-   tools.Event("AgentSubmitRecovery",new{role=request.Role.ToString(),model=settings.Model,attempt=attempts,spent=guard.Spent,limit=guard.Limit,sessionLimit=guard.SessionLimit});
-   try{await session.SendAndWaitAsync(new MessageOptions{Prompt=RecoveryPrompt(request.Spec)},TimeSpan.FromSeconds(Math.Min(manifest.AgentTimeoutSeconds,600)),ct);}catch(TimeoutException){}
+   tools.Event("AgentSubmitRecovery",new{role=settings.Name,model=settings.Model,attempt=attempts,spent=guard.Spent,limit=guard.Limit,sessionLimit=guard.SessionLimit});
+   try{await session.SendAndWaitAsync(new MessageOptions{Prompt=RecoveryPrompt(request)},TimeSpan.FromSeconds(Math.Min(manifest.AgentTimeoutSeconds,600)),ct);}catch(TimeoutException){}
   }
   await reserve;var usage=await UsageAsync(session,ct);return submission.Complete(usage,$"Créditos medidos: {guard.Spent:0.##}"+(guard.Limit is{}limit?$" de {limit:0.##}":"")+$"; tentativas de recuperação: {attempts}.");
  }

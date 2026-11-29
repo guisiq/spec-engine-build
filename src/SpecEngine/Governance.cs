@@ -223,7 +223,7 @@ public static partial class SplitPlanner
     /// <summary>Applies the pending proposal: writes subspec documents, rewrites the manifest and resets the parent state.</summary>
     public static string[] Apply(string manifestPath, string specId)
     {
-        var raw = Json.Decode<Manifest>(File.ReadAllText(manifestPath));
+        var raw = ManifestSources.Read(manifestPath);
         var m = Engine.Load(manifestPath); Engine.Validate(m);
         var parent = m.Specs.SingleOrDefault(s => s.Id == specId) ?? throw new InvalidDataException("Spec desconhecida: " + specId);
         var store = new Store(m.Workspace); using var writer = store.Lock();
@@ -251,11 +251,11 @@ public static partial class SplitPlanner
         using var writer = store.Lock();
         if (manifest.Execution is not { Mode: ExecutionMode.Graph, AutoApproveSplits: true })
             throw new InvalidOperationException("Manifesto ou política de divisão mudou durante a execução: " + parent.Id);
-        var manifestHash = Identity.FileHash(path);
+        var manifestHash = ManifestSources.Hash(path);
         if (manifestHash != split.ManifestHash && !ExternalEdits.Accept(manifest, store, "split-manifest", parent.Id, split.ManifestHash, manifestHash, parent.Id))
             throw new InvalidOperationException("Manifesto ou política de divisão mudou durante a execução: " + parent.Id);
         if (manifest.Specs.Any(s => s.Parent == parent.Id)) throw new InvalidDataException("A spec já foi dividida: " + parent.Id);
-        var raw = Json.Decode<Manifest>(File.ReadAllText(path));
+        var raw = ManifestSources.Read(path);
         var ids = Materialize(path, raw, manifest, parent, split.Proposal, recovering,
             () => store.Write(parent.Id, GraphCheckpoint, split));
         store.Event(Guid.NewGuid().ToString("N"), "SplitApplied", new { parent = parent.Id, subspecs = ids, automatic = true }, parent.Id);
@@ -303,7 +303,7 @@ public static partial class SplitPlanner
             if (recovering && File.Exists(full) && File.ReadAllText(full) == document) continue;
             Store.Atomic(full, document, overwrite: false);
         }
-        Store.Atomic(Path.GetFullPath(manifestPath), JsonSerializer.Serialize(updated, Compact));
+        ManifestSources.Save(manifestPath, raw, updated, Compact);
         return ids;
     }
     public static void Discard(Manifest m, string specId)

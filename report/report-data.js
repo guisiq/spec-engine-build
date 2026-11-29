@@ -118,7 +118,9 @@
   }
   // O modo Graph não grava envelope.json nem AgentCompleted: cada visita a um nó agente vira uma execução de agente.
   // Papel, modelo e limite vêm de NodeEntered/AgentInvoked; em journals antigos, do ToolIntent e do crédito gravado no intervalo do nó.
-  function graphAgents(specId, journal, credits = [], runs = new Map()) {
+  function graphAgents(specId, journal, credits = [], runs = new Map()) { return graphNodes(specId, journal, credits, runs).filter(step => step.agent); }
+  // Todas as visitas a nós (agentes, gates, decisões) em ordem; nós não-agente guardam o resultado bruto (comandos do gate etc.).
+  function graphNodes(specId, journal, credits = [], runs = new Map()) {
     const order = [], open = new Map(), agents = [], key = (runId, d) => `${runId}|${d.nodePath ?? ""}|${d.node}`;
     const list = value => { if (Array.isArray(value)) return value; try { const parsed = JSON.parse(value); return Array.isArray(parsed) ? parsed : null; } catch { return null; } };
     for (const event of journal) {
@@ -140,6 +142,8 @@
         if (event.kind === "MiddlewareRejected") { agent.verdict = d.phase === "before" ? "Bloqueado antes de iniciar" : `Rejeitado (${d.phase})`; agent.error = d.error ?? d.stopReason ?? null; continue; }
         if (d.result?.type) { agent.type = d.result.type; agent.agent = d.result.type === "Agent"; }
         agent.verdict = d.verdict ?? d.result?.verdict ?? null; agent.coveredCriteria = list(d.input?.coveredCriteria); agent.summary = d.input?.summary ?? null;
+        Object.assign(agent, { gateOk:d.gateOk ?? d.result?.gateOk ?? null, exitCode:d.exitCode ?? d.result?.exitCode ?? null, outcome:d.outcome ?? null, stopReason:d.stopReason ?? null });
+        if (!agent.agent) agent.result = d.result ?? null;
       }
     }
     const tagged = new Set(agents.map(agent => agent.agentId).filter(Boolean)), used = new Set();
@@ -157,7 +161,42 @@
     const nodeKey = agent => `${agent.graph}|${agent.nodePath}|${agent.node}`, knownRoles = new Map(agents.filter(agent => agent.agent).map(agent => [nodeKey(agent), agent.role]));
     for (const agent of agents) if (!agent.agent && agent.type == null && knownRoles.has(nodeKey(agent))) { agent.agent = true; agent.role ??= knownRoles.get(nodeKey(agent)); }
     for (const agent of agents) agent.finished = !!agent.end || runs.has(agent.runId) || agent.runId !== order.at(-1);
-    return agents.filter(agent => agent.agent);
+    for (const agent of agents) if (agent.agent) delete agent.result;
+    return agents;
+  }
+  // Passos da engine fora dos nós: commits, invariantes, edições externas, rejeições de middleware e conclusão do grafo.
+  const ENGINE_STEPS = new Set(["CommitIntent", "CommitCompleted", "CommitUnchanged", "CommitFailed", "CommitSkipped", "MiddlewareBeforeCommit", "InvariantRejected", "ExternalEditDetected", "ExternalEditAccepted", "ExternalEditRejected", "MiddlewareRejected", "GraphSpecCompleted", "GraphStopped", "AgentSubmitReserved"]);
+  function graphEvents(specId, journal) {
+    return journal.filter(event => event.specId === specId && ENGINE_STEPS.has(event.kind) && !(event.kind === "MiddlewareRejected" && event.data?.phase === "tool"))
+      .map(event => ({ kind:event.kind, at:event.at, runId:event.executionId, node:event.data?.node ?? null, data:event.data ?? {} }));
+  }
+  // Manifesto em arquivos semânticos (mesmas regras de ManifestSources): fragmentos manifest.<x>.json ou <x>.manifest.json na mesma pasta,
+  // mesclados em ordem ordinal; objetos por chave, listas concatenam (id/name repetido é erro), escalares não se repetem; chaves $ ignoradas.
+  function manifestFragments(name, files) {
+    const dot = name.lastIndexOf("."), stem = dot < 0 ? name : name.slice(0, dot), extension = dot < 0 ? "" : name.slice(dot);
+    return files.filter(file => file !== name && file.endsWith(extension)).filter(file => { const base = file.slice(0, file.length - extension.length); return base.startsWith(`${stem}.`) || base.endsWith(`.${stem}`); })
+      .sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
+  }
+  function mergeManifest(documents) {
+    const isObject = value => value != null && typeof value === "object" && !Array.isArray(value), idOf = item => isObject(item) && typeof (item.id ?? item.name) === "string" ? item.id ?? item.name : null;
+    const into = (target, key, value, file, path) => {
+      if (!Object.hasOwn(target, key)) { target[key] = value; return; }
+      const existing = target[key];
+      if (isObject(existing) && isObject(value)) { for (const [name, child] of Object.entries(value)) into(existing, name, child, file, `${path}.${name}`); return; }
+      if (Array.isArray(existing) && Array.isArray(value)) {
+        const ids = new Set(existing.map(idOf).filter(Boolean));
+        for (const item of value) { const id = idOf(item); if (id != null) { if (ids.has(id)) throw new Error(`'${path}' repete o id '${id}' em ${file}`); ids.add(id); } existing.push(item); }
+        return;
+      }
+      throw new Error(`'${path}' já foi definido antes de ${file}`);
+    };
+    if (documents.length === 1) return documents[0].value;
+    const merged = {};
+    for (const { file, value } of documents) {
+      if (!isObject(value)) throw new Error(`${file} não é um objeto JSON`);
+      for (const [key, child] of Object.entries(value)) if (!key.startsWith("$")) into(merged, key, structuredClone(child), file, key);
+    }
+    return merged;
   }
   function extractProgress(text, progress) {
     const tail = String(text ?? ""), match = tail.match(/\[PROGRESSO\]\s*(\d+)\s*\/\s*(\d+)/gi)?.at(-1)?.match(/(\d+)\s*\/\s*(\d+)/);
@@ -224,8 +263,8 @@
     }
     async json(path, optional = false) { const text = await this.text(path, optional); return text == null ? null : parseJson(text, path); }
     async lines(path, warnings, optional = false) { const text = await this.text(path, optional); return text == null ? [] : parseLines(text, path, warnings); }
-    async tail(path) {
-      const file = await this.file(path, true); if (!file) return null; const start = Math.max(0, file.size - 6000), text = await file.slice(start).text();
+    async tail(path, max = 6000) {
+      const file = await this.file(path, true); if (!file) return null; const start = Math.max(0, file.size - max), text = await file.slice(start).text();
       return start ? "..." + text.slice(text.indexOf("\n") + 1) : text;
     }
   }
@@ -272,6 +311,20 @@
     return { info, tools:[...tools.values()], llm, turns:[...turns.values()], messages, other };
   }
 
+  /** Eventos completos (sem cortes) de uma sessão que correspondem a uma chamada de ferramenta, requisição ao LLM ou instante. */
+  function sessionEvents(text, query) {
+    const result = [];
+    for (const line of String(text ?? "").split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      let event; try { event = JSON.parse(line); } catch { continue; }
+      const d = event.data ?? {};
+      if (query.toolCallId ? d.toolCallId === query.toolCallId
+        : query.apiCallId ? (d.apiCallId ?? d.usage?.apiCallId) === query.apiCallId
+        : event.timestamp === query.at && (!query.type || event.type === query.type)) result.push(event);
+    }
+    return result;
+  }
+
   class ReportSource {
     constructor(workspace, sessions = null) { this.workspace = new DirectoryReader(workspace); this.sessions = sessions ? new DirectoryReader(sessions) : null; this.sessionCache = new Map(); }
     async read() {
@@ -284,7 +337,10 @@
         const base = `.spec-engine/specs/${id}`;
         const spec = { id, state:await reader.json(`${base}/state.json`, true), credits:await reader.lines(`${base}/credits.jsonl`, warnings, true), progress:await reader.lines(`${base}/progress.jsonl`, warnings, true), envelopes:[], verifications:[] };
         spec.state ??= graphSpecState(id, journal, runs, await reader.json(`${base}/graph-completion.json`, true), await reader.json(`${base}/graph-split.json`, true));
-        spec.graphAgents = graphAgents(id, journal, spec.credits, runs);
+        const nodes = graphNodes(id, journal, spec.credits, runs);
+        spec.graphAgents = nodes.filter(step => step.agent);
+        spec.graphSteps = nodes.filter(step => !step.agent);
+        spec.engineEvents = graphEvents(id, journal);
         for (const run of await reader.directories(`${base}/runs`, true)) {
           const envelope = await reader.json(`${base}/runs/${run}/envelope.json`, true); if (envelope) spec.envelopes.push(envelope);
           const path = `${base}/runs/${run}/verification.json`, file = await reader.file(path, true);
@@ -292,7 +348,7 @@
         }
         specs.push(spec);
       }
-      const sessions = [];
+      const sessions = [], rawSessions = new Map();
       if (this.sessions) {
         const ids = new Set(specs.flatMap(spec => [...spec.envelopes.map(envelope => envelope.executionId), ...spec.graphAgents.map(agent => agent.runId)]));
         for (const directory of await this.sessions.directories("")) {
@@ -303,28 +359,49 @@
           if (!cached || cached.text !== text) { const sessionWarnings = new Set(), events = parseLines(text, path, sessionWarnings); cached = { text, summary:summarizeSession(events, directory, execution), warnings:[...sessionWarnings] }; this.sessionCache.set(directory, cached); }
           for (const warning of cached.warnings) warnings.add(warning);
           for (const event of cached.summary.other) if (event.type === "tool.arguments.invalid") warnings.add(`${directory}: ${event.text}; conteudo original preservado no detalhe da ferramenta.`);
-          sessions.push(cached.summary);
+          sessions.push(cached.summary); rawSessions.set(directory, text);
         }
       }
       const archiveRoot = ".spec-engine/harness-archive", history = await reader.lines(`${archiveRoot}/archive.jsonl`, warnings, true), snapshots = [];
       for (const file of await reader.files(`${archiveRoot}/snapshots`, true)) if (file.endsWith(".json")) snapshots.push(await reader.json(`${archiveRoot}/snapshots/${file}`));
       snapshots.sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
       const frontier = snapshots.filter(candidate => !snapshots.some(other => other.harnessHash !== candidate.harnessHash && dominates(other, candidate)));
-      const result = { generatedAt:new Date().toISOString(), journal, specs, sessions, graphs:summarizeGraph(journal, runs),
+      const manifests = [];
+      for (const path of ["orchestrator/manifest.json", "manifest.json", ...(await reader.directories("research", true)).map(project => `research/${project}/orchestrator/manifest.json`)]) {
+        const text = await reader.text(path, true); if (text == null) continue;
+        const slash = path.lastIndexOf("/"), folder = slash < 0 ? "" : path.slice(0, slash), name = path.slice(slash + 1);
+        const fragments = manifestFragments(name, await reader.files(folder, true)), files = [path, ...fragments.map(file => folder ? `${folder}/${file}` : file)];
+        try {
+          const documents = [{ file:name, value:JSON.parse(text) }];
+          for (const fragment of fragments) documents.push({ file:fragment, value:JSON.parse(await reader.text(folder ? `${folder}/${fragment}` : fragment)) });
+          const manifest = mergeManifest(documents);
+          if (manifest?.graphs || manifest?.roleSets || manifest?.specs?.length) manifests.push({ path, files, manifest });
+        }
+        catch (error) { warnings.add(`Manifest invalido em ${files.join(", ")}: ${error.message}`); }
+      }
+      const result = { generatedAt:new Date().toISOString(), journal, specs, sessions, manifests, graphs:summarizeGraph(journal, runs),
         harness:{ active:await reader.json(`${archiveRoot}/active.json`, true), history, snapshots, frontier, rollbacks:await reader.lines(`${archiveRoot}/rollbacks.jsonl`, warnings, true) },
         activity:await this.readActivity(warnings), warnings:[...warnings] };
+      // Texto bruto das sessões fica fora da enumeração para o modal recuperar os dados sem cortes sob demanda.
+      Object.defineProperty(result, "rawSessions", { value:rawSessions });
       root.SpecReportLatest = result; return result;
     }
     async readActivity(warnings) {
-      const reader = this.workspace, events = [], tails = {}, orphans = [];
-      for (const project of await reader.directories("research", true)) {
-        const base = `research/${project}/runs`; if (!await reader.directory(base, true)) continue;
+      const reader = this.workspace, events = [], tails = {}, orphans = [], gateLogs = {};
+      // O workspace pode ser a raiz do repositório (research/<projeto>/runs) ou o próprio projeto (runs/); os caminhos
+      // gravados pelo gate são relativos à raiz do repositório e são traduzidos para o workspace aberto.
+      const projects = (await reader.directories("research", true)).map(project => ({ base:`research/${project}/runs`, local:path => path }));
+      if (await reader.directory("runs", true)) projects.push({ base:"runs", local:path => String(path).replace(/^research\/[^/]+\//, "") });
+      for (const { base, local } of projects) {
+        if (!await reader.directory(base, true)) continue;
         const rows = (await reader.lines(`${base}/gate-events.jsonl`, warnings, true)).slice(-5000), keep = [...new Set(rows.map(row => row.gateRun))].slice(-15), kept = rows.filter(row => keep.includes(row.gateRun)); events.push(...kept);
         const ended = new Set(kept.filter(row => row.event === "step-end").map(row => `${row.gateRun}/${row.step}`));
-        for (const row of kept) if (row.event === "step-start" && row.log && (!ended.has(`${row.gateRun}/${row.step}`) || row.gateRun === keep.at(-1))) tails[row.log] = await reader.tail(row.log);
+        for (const row of kept) if (row.event === "step-start" && row.log && (!ended.has(`${row.gateRun}/${row.step}`) || row.gateRun === keep.at(-1))) tails[row.log] = await reader.tail(local(row.log));
+        for (const row of kept) if (row.event === "gate-start" && row.logDir) for (const name of await reader.files(local(row.logDir), true))
+          if (/\.(log|json)$/i.test(name)) gateLogs[`${row.logDir}/${name}`] = await reader.tail(`${local(row.logDir)}/${name}`, 400000);
         const known = new Set(kept.filter(row => row.key).map(row => `${row.experiment}/${row.key}`));
         for (const row of await reader.lines(`${base}/registry.jsonl`, warnings, true)) known.add(`${row.experiment}/${row.key}`);
-        for (const experiment of await reader.directories(base)) for (const key of await reader.directories(`${base}/${experiment}`)) {
+        for (const experiment of (await reader.directories(base)).filter(name => name !== "gates")) for (const key of await reader.directories(`${base}/${experiment}`)) {
           if (known.has(`${experiment}/${key}`)) continue;
           const run = `${base}/${experiment}/${key}`; if (await reader.file(`${run}/result.json`, true)) continue;
           const file = await reader.file(`${run}/stdout.log`, true); if (!file || file.lastModified < Date.now() - 2 * 86400000) continue;
@@ -332,7 +409,7 @@
           orphans.push({ experiment, key, log:`${run}/stdout.log`, start:progress?.startedAtUtc, lastWrite:new Date(file.lastModified).toISOString(), bytes:file.size, writing:null, progress:extractProgress(tail, progress), tail });
         }
       }
-      return { events, rest:{ alive:{}, tails, orphans } };
+      return { events, rest:{ alive:{}, tails, orphans, gateLogs } };
     }
   }
 
@@ -363,7 +440,7 @@
     root.addEventListener?.("load", initial);
     root.setInterval?.(() => renderHarnessObservability(root.SpecReportLatest), 1000);
   }
-  const api = { DirectoryReader, ReportSource, ServerReportSource, parseLines, summarizeSession, summarizeGraph, graphAgents, extractProgress, renderHarnessObservability, directoryFromFiles, formatToolArguments, formatToolResult };
+  const api = { DirectoryReader, ReportSource, ServerReportSource, parseLines, summarizeSession, sessionEvents, summarizeGraph, graphAgents, graphNodes, graphEvents, extractProgress, renderHarnessObservability, directoryFromFiles, formatToolArguments, formatToolResult, manifestFragments, mergeManifest };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.SpecReportFiles = api;
 })(globalThis);

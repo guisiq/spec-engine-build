@@ -1,7 +1,7 @@
 "use strict";
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { DirectoryReader, ReportSource, ServerReportSource, parseLines, summarizeSession, summarizeGraph, graphAgents, extractProgress, directoryFromFiles } = require("./report-data.js");
+const { DirectoryReader, ReportSource, ServerReportSource, parseLines, summarizeSession, summarizeGraph, graphAgents, graphNodes, graphEvents, extractProgress, directoryFromFiles, manifestFragments, mergeManifest } = require("./report-data.js");
 
 function directoryFixture(name = "project") {
   const files = new Map(), directories = new Set([""]), reads = new Map();
@@ -43,6 +43,13 @@ test("rejects unauthorized traversal, missing required files, malformed JSON and
 });
 test("reads gate events, tails, heartbeat and progress directly", async () => {
   const f = projectFixture(), log = "research/project/runs/exp/key/stdout.log"; f.set("research/project/runs/gate-events.jsonl", jsonl([{ gateRun:"gate", event:"gate-start", at:"2026-11-03T13:00:00Z", pid:123 }, { gateRun:"gate", step:"step", event:"step-start", log, name:"experiment", kind:"experiment", at:"2026-11-03T13:00:01Z" }])); f.set(log, "old\n" + "line\n".repeat(1500)); f.set("research/project/runs/registry.jsonl", jsonl([{ experiment:"exp", key:"key" }])); f.set("research/project/runs/orphan/key/stdout.log", "[PROGRESSO] 3/10\n"); f.set("research/project/runs/orphan/key/progress.json", { startedAtUtc:"2026-11-03T13:00:00Z", phase:"treino", heartbeatAtUtc:"2026-11-03T13:02:00Z", etaUtc:"2026-11-03T13:10:00Z" }); const data = await new ReportSource(f.root).read(); assert.equal(data.activity.events.length, 2); assert.ok(data.activity.rest.tails[log].startsWith("...")); assert.deepEqual(data.activity.rest.orphans[0].progress, { startedAtUtc:"2026-11-03T13:00:00Z", phase:"treino", heartbeatAtUtc:"2026-11-03T13:02:00Z", etaUtc:"2026-11-03T13:10:00Z", done:3, total:10, heartbeat:"2026-11-03T13:02:00Z", eta:"2026-11-03T13:10:00Z" });
+});
+test("reads standardized gate logs when the workspace is the research project itself", async () => {
+  const f = projectFixture(), dir = "research/p/runs/gates/g1"; f.set("runs/gate-events.jsonl", jsonl([{ gateRun:"g1", event:"gate-start", at:"2026-11-03T13:00:00Z", logDir:dir, log:`${dir}/gate.log` }, { gateRun:"g1", step:"001-build", event:"step-start", stepLog:`${dir}/001-build.log`, at:"2026-11-03T13:00:01Z" }]));
+  f.set("runs/gates/g1/gate.log", "linha do gate\n"); f.set("runs/gates/g1/001-build.log", "# 001-build build — lib\nok\n"); f.set("runs/gates/g1/summary.json", { gateRun:"g1", status:"ok" });
+  const data = await new ReportSource(f.root).read(), logs = data.activity.rest.gateLogs;
+  assert.equal(data.activity.events.length, 2); assert.equal(logs[`${dir}/gate.log`], "linha do gate\n"); assert.match(logs[`${dir}/001-build.log`], /ok/); assert.equal(JSON.parse(logs[`${dir}/summary.json`]).status, "ok");
+  assert.ok(!data.activity.rest.orphans.some(o => o.experiment === "gates"));
 });
 test("summarizes graph visits, edges, FanOut/FanIn and MiddlewareRejected", () => {
   const graph = summarizeGraph([{ specId:"S", kind:"NodeEntered", data:{ graph:"g", node:"fan", visit:2, nodePath:"root" } }, { specId:"S", kind:"NodeCompleted", data:{ graph:"g", node:"fan", nodePath:"root", result:{ type:"FanOut", branchResults:[{ branchId:"a", result:{ terminalNode:"done", visitedNodes:["x"], nodeResults:[{ verdict:"Pass" }] } }] } } }, { specId:"S", kind:"EdgeTaken", data:{ graph:"g", nodePath:"root", from:"fan", to:"join" } }, { specId:"S", kind:"MiddlewareRejected", data:{ graph:"g", nodePath:"root", node:"join", phase:"before", stopReason:"InsufficientCredits" } }])[0]; assert.equal(graph.nodes[0].visits, 2); assert.equal(graph.transitions[0].count, 1); assert.equal(graph.nodes[0].branches[0].branchId, "a"); assert.equal(graph.rejections[0].stopReason, "InsufficientCredits");
@@ -99,7 +106,7 @@ test("extracts progress and HarnessArchive Pareto frontier", async () => {
   assert.equal(extractProgress("x\n[PROGRESSO] 7/9", { phase:"gate" }).done, 7); const f = projectFixture(); const metricsA = { passRate:0.8, creditsSpent:10, totalRetries:1, wallSeconds:10, gateFailures:0 }, metricsB = { passRate:0.9, creditsSpent:5, totalRetries:0, wallSeconds:5, gateFailures:0 }; f.set(".spec-engine/harness-archive/snapshots/aaa.json", { harnessHash:"aaa", metrics:metricsA, createdAt:"1" }); f.set(".spec-engine/harness-archive/snapshots/bbb.json", { harnessHash:"bbb", metrics:metricsB, createdAt:"2" }); const data = await new ReportSource(f.root).read(); assert.equal(data.harness.snapshots.length, 2); assert.deepEqual(data.harness.frontier.map(x => x.harnessHash), ["bbb"]);
 });
 test("optional sessions enrich only matching executions and preserve malformed arguments", async () => {
-  const project = projectFixture(), sessions = directoryFixture("session-state"); sessions.set("session/workspace.yaml", "cwd: D:\\repo\\project\\.spec-engine\\runtime\\exec\n"); sessions.set("unrelated/workspace.yaml", "cwd: D:\\repo\\other\\.spec-engine\\runtime\\other\n"); sessions.set("session/events.jsonl", jsonl([{ type:"session.start", timestamp:"2026-11-03T13:00:00Z", data:{ selectedModel:"model" } }, { type:"tool.execution_start", timestamp:"2026-11-03T13:00:01Z", data:{ toolCallId:"tool", toolName:"engine_call", arguments:{ name:"files.read", arguments:'{"path":"file"} trailing' } } }])); const data = await new ReportSource(project.root, sessions.root).read(); assert.equal(data.sessions.length, 1); assert.equal(data.sessions[0].tools[0].args, '{"path":"file"} trailing'); assert.equal(data.sessions[0].other[0].type, "tool.arguments.invalid");
+  const project = projectFixture(), sessions = directoryFixture("session-state"); sessions.set("session/workspace.yaml", "cwd: D:\\repo\\project\\.spec-engine\\runtime\\exec\n"); sessions.set("unrelated/workspace.yaml", "cwd: D:\\repo\\other\\.spec-engine\\runtime\\other\n"); sessions.set("session/events.jsonl", jsonl([{ type:"session.start", timestamp:"2026-11-03T13:00:00Z", data:{ selectedModel:"model" } }, { type:"tool.execution_start", timestamp:"2026-11-03T13:00:01Z", data:{ toolCallId:"tool", toolName:"engine_call", arguments:{ name:"files.read", arguments:'{"path":"file"} trailing' } } }])); const data = await new ReportSource(project.root, sessions.root).read(); assert.equal(data.sessions.length, 1); assert.equal(data.sessions[0].tools[0].args, '{"path":"file"} trailing'); assert.equal(data.sessions[0].other[0].type, "tool.arguments.invalid"); assert.match(data.rawSessions.get("session"), /files\.read/); assert.ok(!Object.keys(data).includes("rawSessions"));
 });
 test("session summary preserves terminal commands, LLM usage, turns and shutdown", () => {
   const events = [{ type:"assistant.turn_start", timestamp:"start", data:{ turnId:1 } }, { type:"tool.execution_start", timestamp:"start", data:{ toolName:"powershell", toolCallId:"tool", arguments:{ command:"dotnet test" } } }, { type:"assistant.message", timestamp:"message", data:{ content:"done", apiCallId:"api", reasoningText:"summary", toolRequests:[{ name:"powershell" }] } }, { type:"session.usage_record", timestamp:"usage", data:{ usage:{ apiCallId:"api", duration:2000, inputTokens:50, outputTokens:10 } } }, { type:"assistant.turn_end", timestamp:"end", data:{ turnId:1 } }, { type:"session.shutdown", timestamp:"end", data:{ accountingSnapshot:{ totalApiDurationMs:2000 } } }]; const summary = summarizeSession(events, "session", "exec"); assert.equal(summary.tools[0].body, "dotnet test"); assert.equal(summary.llm[0].thought, "summary"); assert.equal(summary.turns[0].end, "end"); assert.equal(summary.info.end, "end");
@@ -152,7 +159,7 @@ test("formats long error and session event previews before truncation", () => {
 
 function reportPage(picker, { view = "conv", agent = "" } = {}) {
   const fs = require("node:fs"), vm = require("node:vm"), path = require("node:path"), html = fs.readFileSync(path.join(__dirname, "index.html"), "utf8"), elements = new Map();
-  const element = selector => { if (!elements.has(selector)) elements.set(selector, { id:selector.replace(/^#/, ""), hidden:false, textContent:"", disabled:false, setAttribute() {}, querySelectorAll() { return []; }, click() { this.clicks = (this.clicks ?? 0) + 1; } }); return elements.get(selector); };
+  const element = selector => { if (!elements.has(selector)) elements.set(selector, { id:selector.replace(/^#/, ""), hidden:false, textContent:"", innerHTML:"", disabled:false, classes:new Set(), get classList() { const c = this.classes; return { remove:x => c.delete(x), toggle:x => c.has(x) ? (c.delete(x), false) : (c.add(x), true) }; }, insertAdjacentHTML(_, html) { this.innerHTML += html; }, showModal() { this.open = true; }, addEventListener() {}, setAttribute() {}, querySelectorAll() { return []; }, click() { this.clicks = (this.clicks ?? 0) + 1; } }); return elements.get(selector); };
   const context = vm.createContext({ document:{ querySelector:element }, location:{ hash:agent ? `#agent=${agent}` : "" }, sessionStorage:{ getItem:() => null, setItem() {} }, localStorage:{ getItem:key => key === "specReportView" ? view : null, setItem() {} }, console:{ error() {} }, setTimeout, clearTimeout, showDirectoryPicker:picker, SpecReportFiles:{ ...require("./report-data.js") }, URLSearchParams }); context.window = context; for (const match of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) vm.runInContext(match[1], context); return { context, element, run:code => vm.runInContext(code, context) };
 }
 test("renders readable and escaped tool content in conversation, terminal and table", () => {
@@ -179,6 +186,69 @@ test("renders readable and escaped tool content in conversation, terminal and ta
     }
   }
 });
+test("timeline separates tool categories and modal expands full untruncated session data", () => {
+  const at = "2026-11-28T13:00:00Z", mid = "2026-11-28T13:00:01Z", end = "2026-11-28T13:00:02Z", big = "linha completa\n" + "y".repeat(5000) + "FIM";
+  const events = [
+    { type:"session.start", timestamp:at, data:{} },
+    { type:"tool.execution_start", timestamp:at, data:{ toolCallId:"r", toolName:"files_read", arguments:{ path:"src/a.cs" } } },
+    { type:"tool.execution_complete", timestamp:mid, data:{ toolCallId:"r", success:true, result:{ content:big } } },
+    { type:"tool.execution_start", timestamp:mid, data:{ toolCallId:"l", toolName:"files_list", arguments:{ path:"." } } },
+    { type:"tool.execution_complete", timestamp:end, data:{ toolCallId:"l", success:true, result:{ content:"[]" } } },
+  ];
+  const raw = events.map(e => JSON.stringify(e)).join("\n");
+  assert.deepEqual(require("./report-data.js").sessionEvents(raw, { toolCallId:"r" }).map(e => e.type), ["tool.execution_start", "tool.execution_complete"]);
+  const data = { specs:[{ id:"SPEC", state:{ phase:"Done" }, credits:[], verifications:[], envelopes:[{ executionId:"exec", role:"Tester", model:"m", attempt:1, at }] }], journal:[{ executionId:"exec", kind:"AgentCompleted", at:end, data:{ verdict:"Pass" } }], sessions:[summarizeSession(events, "session", "exec")] };
+  Object.defineProperty(data, "rawSessions", { value:new Map([["session", raw]]) });
+  const page = reportPage(null, { view:"timeline", agent:"exec" }); page.context.data = data; page.run("renderReport(data)");
+  const html = page.element("#timeline").innerHTML;
+  assert.match(html, /class="wfrow Read" data-i="0"[\s\S]*Leu[\s\S]*class="wfrow List" data-i="1"[\s\S]*Listou/);
+  page.element("#timeline").onclick({ target:{ closest:() => ({ dataset:{ i:"0" } }) } });
+  assert.ok(page.element("#itemModal").open);
+  assert.ok(!page.element("#itemModalBody").innerHTML.includes("FIM"));
+  assert.match(page.element("#itemModalBody").innerHTML, /cortado no resumo/);
+  page.element("#itemModalFull").onclick();
+  assert.ok(page.element("#itemModalBody").innerHTML.includes("y".repeat(5000) + "FIM"));
+});
+test("step table lists gates and engine events and manifest graph overlays live execution", () => {
+  const at = n => `2026-11-28T13:00:0${n}Z`, base = { graph:"g", nodePath:"g", depth:0 };
+  const journal = [
+    { executionId:"r", specId:"S", kind:"NodeEntered", at:at(0), data:{ ...base, node:"impl", type:"Agent", role:"Implementer", visit:1 } },
+    { executionId:"r", specId:"S", kind:"NodeCompleted", at:at(2), data:{ ...base, node:"impl", verdict:"Pass" } },
+    { executionId:"r", specId:"S", kind:"EdgeTaken", at:at(2), data:{ ...base, from:"impl", to:"gate" } },
+    { executionId:"r", specId:"S", kind:"NodeEntered", at:at(2), data:{ ...base, node:"gate", type:"Gate", visit:1 } },
+    { executionId:"r", specId:"S", kind:"NodeCompleted", at:at(7), data:{ ...base, node:"gate", verdict:"Pass", gateOk:true, exitCode:0, result:{ type:"Gate", gateOk:true, commands:[{ id:"build", exitCode:0, timedOut:false, output:"saida <b>do gate</b>" }] } } },
+    { executionId:"r", specId:"S", kind:"EdgeTaken", at:at(7), data:{ ...base, from:"gate", to:"done" } },
+    { executionId:"r", specId:"S", kind:"CommitIntent", at:at(7), data:{ paths:["a.cs"] } },
+    { executionId:"r", specId:"S", kind:"CommitCompleted", at:at(8), data:{ commit:"abcdef1234567", paths:["a.cs"] } },
+    { executionId:"r", specId:"S", kind:"MiddlewareRejected", at:at(8), data:{ node:"impl", phase:"tool", error:"ignorado" } },
+  ];
+  const nodes = graphNodes("S", journal, [], new Map());
+  assert.deepEqual(nodes.map(n => [n.node, n.agent]), [["impl", true], ["gate", false]]);
+  assert.equal(nodes[1].result.commands[0].id, "build");
+  assert.deepEqual(graphEvents("S", journal).map(e => e.kind), ["CommitIntent", "CommitCompleted"]);
+  const manifest = { specs:[{ id:"S" }], verification:[{ id:"build", fileName:"dotnet", arguments:["build"] }],
+    roleSets:[{ id:"rs", roles:[{ id:"Implementer", model:"m1", maxAiCredits:5, allowedTools:["files.read"] }] }],
+    graphs:[{ id:"g", roleSet:"rs", entryNode:"impl", terminalNodes:["done"], nodes:[{ id:"impl", type:"Agent", role:"Implementer", maxCalls:3 }, { id:"gate", type:"Gate", verifyIds:["build"] }, { id:"done", type:"Decision" }],
+      edges:[{ from:"impl", to:"gate", priority:10 }, { from:"gate", to:"done", priority:10, guard:{ gateOk:true } }, { from:"gate", to:"impl", priority:5, guard:{ gateOk:false } }] }] };
+  const data = { specs:[{ id:"S", state:{ phase:"Done" }, credits:[], verifications:[], envelopes:[], graphAgents:nodes.filter(n => n.agent), graphSteps:nodes.filter(n => !n.agent), engineEvents:graphEvents("S", journal) }],
+    journal, graphs:summarizeGraph(journal), manifests:[{ path:"orchestrator/manifest.json", manifest }] };
+  const page = reportPage(null); page.context.data = data; page.run("renderReport(data)");
+  const rows = page.element("#agents").innerHTML;
+  assert.match(rows, /stepk gate">Gate<\/span> gate/);
+  assert.match(rows, /class="ok">build<\/span>/);
+  assert.match(rows, /Commit[\s\S]*abcdef1234/);
+  assert.ok(!rows.includes("ignorado"));
+  assert.match(page.element("#specs").innerHTML, /2\.0 s<\/td><td class="num ">5\.0 s/);
+  const svg = page.element("#manifestGraphView").innerHTML;
+  assert.match(svg, /class="node Agent[^"]*" data-id="impl"/);
+  assert.match(svg, /class="edge loop[^"]*" data-from="gate" data-to="impl"/);
+  assert.match(svg, /class="edge pass used" data-from="gate" data-to="done"/);
+  assert.match(svg, />×1</);
+  assert.equal(page.element("#manifestSection").hidden, false);
+  page.element("#manifestGraphView").onclick({ target:{ closest:() => ({ dataset:{ id:"gate" } }) } });
+  assert.ok(page.element("#itemModal").open);
+  assert.match(page.element("#itemModalBody").innerHTML, /dotnet build/);
+});
 test("traditional selector opens file input and handles errors or cancellation", async () => {
   const page = reportPage(() => { throw new Error("native picker must not be used"); }); page.run('chooseDirectory("workspace")'); assert.equal(page.element("#workspaceFiles").clicks, 1); assert.match(page.element("#sourceStatus").textContent, /sem atualização automática/); page.element("#workspaceFiles").oncancel(); assert.match(page.element("#sourceStatus").textContent, /mantidos/); page.context.SpecReportFiles.directoryFromFiles = () => { throw new Error("invalid selection"); }; await page.run('loadFiles("workspace", [1])'); assert.match(page.element("#readError").textContent, /invalid selection/); await page.run('loadFiles("workspace", [])'); assert.match(page.element("#sourceStatus").textContent, /mantidos/);
 });
@@ -202,4 +272,32 @@ test("formatToolResult decodes truncated SDK previews without touching shell pat
   assert.doesNotMatch(shown, /\\[nr]/);
   const shell = "[EXECUTANDO] exp c8\r\nlog: D:\\repo\\runs\\new";
   assert.equal(formatToolResult(shell), shell);
+});
+
+test("checkGateEvents valida pares start/end, cache e coerencia de status", () => {
+  const { checkGateEvents } = require("./check-gate-events.js");
+  const at = "2026-11-28T22:00:00.000Z", run = "20261128T220000Z-1-full", jsonl = rows => rows.map(row => JSON.stringify({ gateRun:run, at, ...row })).join("\n") + "\n";
+  const valid = [{ event:"gate-start", pid:1, mode:"full", args:[] },
+    { event:"step-start", step:"001-experiment", kind:"experiment", name:"exp", source:"cache", log:"research/p/runs/exp/k/stdout.log" },
+    { event:"step-end", step:"001-experiment", status:"cache", seconds:0 },
+    { event:"gate-end", status:"pausado", exitCode:3, seconds:1 }];
+  assert.deepEqual(checkGateEvents(jsonl(valid)), { ok:true, errors:[], warnings:[], gateRuns:1 });
+  const broken = checkGateEvents(jsonl([valid[0], valid[1], { ...valid[3], status:"ok" }]));
+  assert.equal(broken.ok, false);
+  assert.ok(broken.errors.some(error => error.includes("sem step-end")) && broken.errors.some(error => error.includes("incoerente")));
+  assert.deepEqual(checkGateEvents(jsonl(valid.slice(0, 2))).warnings.length, 1);
+  assert.equal(checkGateEvents(jsonl(valid.slice(0, 2)), { strict:true }).ok, false);
+});
+test("merges manifest fragments named by prefix or suffix with ManifestSources rules", () => {
+  const files = ["manifest.json", "manifest.specs.json", "roles.manifest.json", "manifest-old.json", "outro.json", "manifest.prompts.txt"];
+  assert.deepEqual(manifestFragments("manifest.json", files), ["manifest.specs.json", "roles.manifest.json"]);
+  const merged = mergeManifest([
+    { file:"manifest.json", value:{ workspace:"..", specs:[{ id:"001" }], execution:{ mode:"Graph" } } },
+    { file:"manifest.specs.json", value:{ $comment:"x", specs:[{ id:"002" }], execution:{ defaultGraph:"g" } } },
+    { file:"roles.manifest.json", value:{ prompts:{ passRule:["a", "b"] } } }]);
+  assert.deepEqual(merged.specs.map(s => s.id), ["001", "002"]);
+  assert.deepEqual(merged.execution, { mode:"Graph", defaultGraph:"g" });
+  assert.equal(merged.$comment, undefined);
+  assert.throws(() => mergeManifest([{ file:"a", value:{ specs:[{ id:"1" }] } }, { file:"b", value:{ specs:[{ id:"1" }] } }]), /repete o id '1'/);
+  assert.throws(() => mergeManifest([{ file:"a", value:{ workspace:"." } }, { file:"b", value:{ workspace:".." } }]), /já foi definido/);
 });

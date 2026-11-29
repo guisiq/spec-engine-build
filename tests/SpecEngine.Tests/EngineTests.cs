@@ -17,6 +17,34 @@ public sealed class FakeVerifier(bool fail = false) : IVerifier
 
 public class EngineTests
 {
+    [Fact] public void ManifestFragmentsMergeAndRewritesGoToTheOwningFile()
+    {
+        using var f = new Fixture();
+        var whole = System.Text.Json.JsonSerializer.SerializeToNode(f.Manifest, Json.Options)!.AsObject();
+        var specs = whole["specs"]!.DeepClone(); whole.Remove("specs");
+        var main = Path.Combine(f.Root, "manifest.json");
+        File.WriteAllText(main, whole.ToJsonString());
+        File.WriteAllText(Path.Combine(f.Root, "manifest.specs.json"), new System.Text.Json.Nodes.JsonObject { ["$comment"] = "specs", ["specs"] = specs }.ToJsonString());
+        File.WriteAllText(Path.Combine(f.Root, "prompts.manifest.json"), """{"prompts":{"passRule":"Regra própria."}}""");
+        File.WriteAllText(Path.Combine(f.Root, "outro.json"), """{"specs":[]}""");
+        var loaded = Engine.Load(main); Engine.Validate(loaded);
+        Assert.Equal("001", Assert.Single(loaded.Specs).Id);
+        Assert.Equal("Regra própria.", loaded.Prompts!["passRule"].Value);
+        var hash = ManifestSources.Hash(main);
+
+        var raw = ManifestSources.Read(main);
+        ManifestSources.Save(main, raw, raw with { Specs = [raw.Specs[0] with { Id = "000" }, .. raw.Specs] }, Json.Options);
+        Assert.DoesNotContain("\"specs\"", File.ReadAllText(main));
+        var fragment = File.ReadAllText(Path.Combine(f.Root, "manifest.specs.json"));
+        Assert.True(fragment.IndexOf("\"000\"", StringComparison.Ordinal) < fragment.IndexOf("\"001\"", StringComparison.Ordinal));
+        Assert.Contains("$comment", fragment);
+        Assert.Equal(["000", "001"], Engine.Load(main).Specs.Select(s => s.Id));
+        Assert.NotEqual(hash, ManifestSources.Hash(main));
+
+        File.WriteAllText(Path.Combine(f.Root, "zz.manifest.json"), """{"specs":[{"id":"001","version":"V1","dependencies":[],"files":["spec.md"],"criteria":[]}]}""");
+        Assert.Contains("repete o id '001'", Assert.Throws<InvalidDataException>(() => ManifestSources.Read(main)).Message);
+    }
+
     private const string Handoff = "## Contracts implemented\nOk\n## Public API\nOk\n## Decisions\nOk\n## Tests and gates\nOk\n## Known limitations\nOk";
     private static AgentResult Pass => new(Verdict.Pass, "ok", ["C1"], [], Handoff);
     [Fact] public async Task CompletionRequiresIndependentReviewAndStableContent()

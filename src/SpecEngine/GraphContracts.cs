@@ -2,7 +2,13 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 namespace SpecEngine;
 public enum RoleCapability { Read, Write, Verify, Propose, Meta }
-public sealed record RoleDefinition(string Id, RoleCapability[] Capabilities, string[] AllowedTools, string OutputSchemaId, string Model, ModelStep[]? Escalation = null, decimal? MaxAiCredits = null, bool Experimental = false, string? PromptTemplateRef = null);
+public sealed record RoleDefinition(string Id, RoleCapability[] Capabilities, string[] AllowedTools, string OutputSchemaId, string Model, ModelStep[]? Escalation = null, decimal? MaxAiCredits = null, bool Experimental = false, string? PromptTemplateRef = null, string? BaseRole = null, [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PromptText? Prompt = null)
+{
+    // Papéis customizados herdam o comportamento de um papel embutido (ferramentas, submissão, prompt base) via baseRole.
+    public bool TryLegacy(out Role role) => Enum.TryParse(BaseRole ?? Id, true, out role) && Enum.IsDefined(role);
+    /// <summary>Instruções do papel: <c>prompt</c> inline no manifesto ou o arquivo de <c>promptTemplateRef</c> (relativo ao workspace).</summary>
+    public string? Instructions(string workspace) => Prompt?.Value ?? (PromptTemplateRef is { } path ? File.ReadAllText(Path.Combine(workspace, path)) : null);
+}
 public sealed record RoleSetDefinition(string Id, RoleDefinition[] Roles, string? Extends = null);
 public static class OutputSchemaRegistry
 {

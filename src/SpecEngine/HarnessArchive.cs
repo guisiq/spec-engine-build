@@ -64,7 +64,7 @@ public sealed class HarnessArchive
         var roleSet = (manifest.RoleSets ?? []).Single(r => r.Id == graph.RoleSet);
         var roles = roleSet.Roles.Where(r => graph.Nodes.Where(n => n.Type == GraphNodeType.Agent).Any(n => n.EffectiveRole == r.Id)).OrderBy(r => r.Id, StringComparer.Ordinal).ToArray();
         var value = new { graph, roles, middleware = graph.Middleware ?? manifest.Middleware, loop = manifest.Loop, parallelism = graph.Parallelism ?? manifest.Parallelism, scripts = manifest.SandboxImage, imports = manifest.Imports };
-        return Identity.Text(Json.Encode(value));
+        return Identity.Text(Json.Encode(value) + (manifest.Prompts is { Count: > 0 } prompts ? Json.Encode(prompts.OrderBy(p => p.Key, StringComparer.Ordinal).ToDictionary()) : ""));
     }
 
     public HarnessSnapshot Snapshot(Manifest manifest, string graphId, string objectiveId, HarnessMetrics metrics, string? parentHarnessHash = null, string? workloadProfile = null, string? taskFamily = null, HarnessCandidateCost? candidateCost = null, HarnessObservation[]? observations = null)

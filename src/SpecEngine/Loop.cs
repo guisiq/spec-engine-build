@@ -114,7 +114,7 @@ public static partial class LoopPlanner
     }
     private static string[] Apply(string manifestPath, Manifest m, LoopSettings l, LoopProposal p)
     {
-        var raw = Json.Decode<Manifest>(File.ReadAllText(manifestPath)); var created = new List<SpecDefinition>();
+        var raw = ManifestSources.Read(manifestPath); var created = new List<SpecDefinition>();
         var previous = m.Specs[^1].Id; var iteration = p.Iteration.ToString("D2", System.Globalization.CultureInfo.InvariantCulture);
         var docs = new List<string>(); var profiled = new List<(string Profile, string SpecId)>();
         SpecDefinition Add(string id, string document, string[] acceptance, string[] extraInputs, string? profile)
@@ -131,7 +131,7 @@ public static partial class LoopPlanner
         Add(analysisId, template, l.AnalysisAcceptance, docs.ToArray(), p.AnalysisProfile);
         var profiles = raw.SpecProfiles?.ToDictionary(kv => kv.Key, kv => kv.Value with { Specs = kv.Value.Specs.Concat(profiled.Where(x => x.Profile == kv.Key).Select(x => x.SpecId)).ToArray() });
         var updated = raw with { Specs = raw.Specs.Concat(created).ToArray(), SpecProfiles = profiles };
-        Engine.Validate(updated with { Workspace = m.Workspace }); Store.Atomic(Path.GetFullPath(manifestPath), JsonSerializer.Serialize(updated, Compact));
+        Engine.Validate(updated with { Workspace = m.Workspace }); ManifestSources.Save(manifestPath, raw, updated, Compact);
         return created.Select(c => c.Id).ToArray();
     }
     private static string Document(LoopProposal p, LoopSpecProposal s)

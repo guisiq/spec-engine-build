@@ -26,7 +26,7 @@ public static class CopilotAgentTools
  }
  public static string[]? AllowedGraphTools(Manifest manifest,AgentRequest request)
  {
-  var roleId=request.Role.ToString();var graphs=(manifest.Graphs??[]).AsEnumerable();var objective=manifest.Objectives?.FirstOrDefault(item=>item.Specs.Contains(request.Spec.Id,StringComparer.Ordinal));if(objective is not null)graphs=graphs.Where(graph=>graph.Id==objective.Graph);
+  var roleId=request.Settings?.Name??request.Role.ToString();var graphs=(manifest.Graphs??[]).AsEnumerable();var objective=manifest.Objectives?.FirstOrDefault(item=>item.Specs.Contains(request.Spec.Id,StringComparer.Ordinal));if(objective is not null)graphs=graphs.Where(graph=>graph.Id==objective.Graph);
   var definitions=graphs.Where(graph=>graph.Nodes.Any(node=>node.Type==GraphNodeType.Agent&&node.EffectiveRole==roleId)).Select(graph=>GraphValidator.Roles(manifest,graph.RoleSet).GetValueOrDefault(roleId)).Where(role=>role is not null).Cast<RoleDefinition>().ToArray();if(definitions.Length==0)return null;
   var allowed=definitions[0].AllowedTools.ToHashSet(StringComparer.Ordinal);foreach(var definition in definitions.Skip(1))allowed.IntersectWith(definition.AllowedTools);if(definitions.Any(definition=>!definition.Capabilities.Contains(RoleCapability.Write)))allowed.Remove("files.write");return [..allowed];
  }

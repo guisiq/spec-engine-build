@@ -5,13 +5,14 @@ namespace SpecEngine;
 
 public static class Processes
 {
-    public static async Task<CommandResult> RunAsync(CommandSpec command, string directory, CancellationToken ct)
+    public static async Task<CommandResult> RunAsync(CommandSpec command, string directory, CancellationToken ct, IReadOnlyDictionary<string, string>? environment = null)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(command.TimeoutSeconds));
         var start = new ProcessStartInfo(command.FileName) { WorkingDirectory = directory, UseShellExecute = false,
             RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
         foreach (var arg in command.Arguments) start.ArgumentList.Add(arg);
+        foreach (var (key, value) in environment ?? new Dictionary<string, string>()) start.Environment[key] = value;
         using var process = new Process { StartInfo = start };
         var watch = Stopwatch.StartNew(); var output = new StringBuilder(); var sync = new object();
         process.Start();

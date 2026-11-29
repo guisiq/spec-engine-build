@@ -46,7 +46,7 @@ public sealed class ToolBroker(Manifest manifest, SpecDefinition spec, Role role
     private readonly SemaphoreSlim gate = new(1, 1);
     public Func<string, string, CancellationToken, Func<Task<string>>, Task<string>>? Middleware { get; init; }
     private static readonly ToolDescriptor[] All = AgentToolContracts.BrokerDescriptors();
-    private bool Available(ToolDescriptor d) => (!d.Name.StartsWith("decision.", StringComparison.Ordinal) || decisions is not null) && (!d.Name.StartsWith("runs.", StringComparison.Ordinal) || role is Role.Analyst or Role.Architect);
+    private bool Available(ToolDescriptor d) => (!d.Name.StartsWith("decision.", StringComparison.Ordinal) || decisions is not null) && (!d.Name.StartsWith("runs.", StringComparison.Ordinal) || role is Role.Analyst or Role.Architect) && (!d.Name.StartsWith("scripts.", StringComparison.Ordinal) || WorkspaceScripts.Roles.Contains(role)) && (!d.Name.StartsWith("diagnostics.", StringComparison.Ordinal) || WorkspaceDiagnostics.Roles.Contains(role));
     public ToolDescriptor[] Catalog => All.Where(Available).Where(d => d.Effect != ToolEffect.Write || role is Role.Implementer or Role.Repairer).ToArray();
     public static readonly string[] Names = All.Select(d => d.Name).ToArray();
     public object Describe() => new { tools = Catalog.Select(d => new { name = d.Name, args = d.Args, effect = d.Effect.ToString().ToLowerInvariant(), d.Description, d.Version }) };
@@ -104,6 +104,8 @@ public sealed class ToolBroker(Manifest manifest, SpecDefinition spec, Role role
             case "runs.inspect": return Redaction.Encode(ExecutionHistory.Inspect(store, spec.Id, Required(args, "executionId")));
             case "tools.search": { var terms = MemoryCatalog.Terms(Required(args, "query")); return Json.Encode(Catalog.Where(d => terms.Count == 0 || terms.Any(t => (d.Name + " " + d.Description).Contains(t, StringComparison.OrdinalIgnoreCase))).Select(d => new { d.Name, effect = d.Effect.ToString().ToLowerInvariant() })); }
             case "tools.describe": return Json.Encode(this.DescribeStructuredTool(Required(args, "name")));
+            case "scripts.run": return await WorkspaceScripts.RunAsync(manifest, spec, executionId, role, args, ct);
+            case "diagnostics.run": return await WorkspaceDiagnostics.RunAsync(manifest, spec, executionId, role, args, ct);
             case "verify.last":
             {
                 var maxChars = args.ValueKind == JsonValueKind.Object && args.TryGetProperty("maxChars", out var mc) ? Math.Clamp(mc.GetInt32(), 1000, 32000) : 16000; var runs = Path.Combine(store.SpecDir(spec.Id), "runs"); var latest = Directory.Exists(runs) ? Directory.EnumerateFiles(runs, "verification.json", SearchOption.AllDirectories).OrderByDescending(File.GetLastWriteTimeUtc).FirstOrDefault() : null; if (latest is null) return Json.Encode(new { found = false }); var results = Json.Decode<CommandResult[]>(File.ReadAllText(latest)); var budget = maxChars / Math.Max(1, results.Length);
