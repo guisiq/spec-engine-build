@@ -18,7 +18,7 @@ public sealed partial class ControlRunner(string workspace, string cli, string m
    var allowed = action switch
    {
     "run" => new[] { "command", "specId", "scope", "objectiveId", "from", "to", "noWeb" }, "stop" => new[] { "pid", "processId" }, "approve-loop" => Array.Empty<string>(),
-    "split" => new[] { "action", "specId" }, "reconcile-writes" => new[] { "specId" }, "authority-amendment" => new[] { "action", "proposalId" }, "harness-rollback" => new[] { "hash" },
+    "reconcile-writes" => new[] { "specId" }, "authority-amendment" => new[] { "action", "proposalId" }, "harness-rollback" => new[] { "hash" },
     _ => throw new ArgumentException("Acao de controle desconhecida.")
    };
    var values = ReadBody(body, allowed);
@@ -40,7 +40,7 @@ public sealed partial class ControlRunner(string workspace, string cli, string m
    }
    var arguments = action switch
    {
-    "approve-loop" => new[] { "loop-approve", manifest }, "split" => SplitArguments(values),
+    "approve-loop" => new[] { "loop-approve", manifest },
     "reconcile-writes" => ["reconcile-writes", manifest, Identifier(values, "specId")],
     "authority-amendment" => AuthorityArguments(values), "harness-rollback" => ["harness-archive", manifest, "rollback", Identifier(values, "hash")],
     _ => throw new ArgumentException("Acao de controle desconhecida.")
@@ -54,7 +54,6 @@ public sealed partial class ControlRunner(string workspace, string cli, string m
    await AuditAsync(action, parameters, 400, error.Message, cancellationToken); throw new ArgumentException(error.Message, error);
   }
  }
- private string[] SplitArguments(Dictionary<string, string> values) { var operation = Required(values, "action"); if (operation is not ("approve" or "discard")) throw new ArgumentException("Acao de split deve ser approve ou discard."); return [operation == "approve" ? "approve-split" : "discard-split", manifest, Identifier(values, "specId")]; }
  private string[] AuthorityArguments(Dictionary<string, string> values) { var operation = Required(values, "action"); if (operation is not ("approve" or "reject")) throw new ArgumentException("Acao deve ser approve ou reject."); return ["authority-amendment", manifest, operation, Identifier(values, "proposalId")]; }
  private string[] BuildRun(string command, Dictionary<string, string> values)
  {

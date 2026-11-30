@@ -23,23 +23,26 @@ public sealed class MiddlewareRepairTests
   Assert.Equal(GateHeartbeatState.Stalled, monitor.Inspect(f.Root, new("gate", 3, false, "sem sinal", 0), now, 120));
  }
 
- [Fact] public async Task InvariantHookReturnsRepairWhileDirectValidationThrows()
+ [Fact] public async Task InvariantHookPreservesFindingsAndReportsEveryIndependentViolation()
  {
   using var f = new Fixture(); var middleware = new InvariantVerifierMiddleware(new("invariant-verifier"), null);
-  var graph = DefaultGraph.Definition("check"); var result = Pass with { CoveredCriteria = ["unknown"] }; var context = Context(f, graph, graph.Nodes[0]); context.AgentResult = result;
+  var graph = DefaultGraph.Definition("check"); var result = Pass with { CoveredCriteria = ["unknown"], Findings = [new("domain", "C1", "defeito encontrado", "teste")] }; var context = Context(f, graph, graph.Nodes[0]); context.AgentResult = result;
   await middleware.OnAfterNodeAsync(context, default);
-  Assert.Equal(Verdict.Repair, context.AgentResult!.Verdict); Assert.Single(context.AgentResult.Findings);
-  Assert.Throws<InvalidDataException>(() => middleware.Validate(f.Root, f.Manifest.Specs[0], result));
+  Assert.Equal(Verdict.Repair, context.AgentResult!.Verdict); Assert.Contains(result.Findings[0], context.AgentResult.Findings);
+  Assert.Equal(3, context.AuthorCorrections.Length);
+  Assert.Equal(middleware.Validate(f.Root, f.Manifest.Specs[0], result), context.AuthorCorrections);
  }
 
  [Fact] public void HashIgnoreAndRunsPointerValidationAreDeterministic()
  {
   using var f = new Fixture(); var middleware = new InvariantVerifierMiddleware(new("invariant-verifier"), ["README.md", "*.Tests"]);
-  middleware.Validate(f.Root, f.Manifest.Specs[0], Pass with { Memories = [new(MemoryKind.Decision, "x", [new("README.md", "not-a-hash"), new("tests/SpecEngine.Tests/Unit.cs", "not-a-hash")])] });
+  Directory.CreateDirectory(Path.Combine(f.Root, "tests", "SpecEngine.Tests")); File.WriteAllText(Path.Combine(f.Root, "tests", "SpecEngine.Tests", "Unit.cs"), "ok"); File.WriteAllText(Path.Combine(f.Root, "README.md"), "ok");
+  Assert.Empty(middleware.Validate(f.Root, f.Manifest.Specs[0], Pass with { Memories = [new(MemoryKind.Decision, "x", [new("README.md", "not-a-hash"), new("tests/SpecEngine.Tests/Unit.cs", "not-a-hash")])] }));
   var runs = Path.Combine(f.Root, "runs"); Directory.CreateDirectory(runs); var file = Path.Combine(runs, "evidence.json"); File.WriteAllText(file, "{\"a\":[{\"value\":1}]}");
   var citation = "(runs/evidence.json#sha256=" + Identity.FileHash(file) + "#/a/0/value)";
-  middleware.Validate(f.Root, f.Manifest.Specs[0], Pass with { Findings = [new("f", "C1", "ok", citation)] });
-  Assert.Throws<InvalidDataException>(() => middleware.Validate(f.Root, f.Manifest.Specs[0], Pass with { Findings = [new("f", "C1", "bad", citation.Replace("/a/0/value", "/a/9/value"))] }));
+  Assert.Empty(middleware.Validate(f.Root, f.Manifest.Specs[0], Pass with { Verdict = Verdict.Repair, Findings = [new("f", "C1", "ok", citation)] }));
+  var errors = middleware.Validate(f.Root, f.Manifest.Specs[0], Pass with { Verdict = Verdict.Repair, Findings = [new("f", "C1", "bad", "runs/no-pointer.json " + citation.Replace("/a/0/value", "/a/9/value"))] });
+  Assert.Equal(2, errors.Length); Assert.Contains(errors, e => e.Description.Contains("no-pointer.json")); Assert.Contains(errors, e => e.Description.Contains("/a/9/value"));
  }
 
  [Fact] public async Task PrecheckIgnoresNonGitWorkspaceAndBlocksDirtyGitTarget()
@@ -70,7 +73,7 @@ public sealed class MiddlewareRepairTests
   File.WriteAllText(tracked, "external");
   var blocked = await Assert.ThrowsAsync<InvalidOperationException>(() => middleware.OnBeforeNodeAsync(context, default));
   Assert.Contains("repo/src/tracked.txt", blocked.Message); Assert.DoesNotContain("ação", blocked.Message);
-  var tolerant = new LoopContext { Manifest = context.Manifest with { Execution = new(ExecutionMode.Graph, graph.Id, ExternalEdits: ExternalEditPolicy.Warn) }, Graph = graph, Node = graph.Nodes[0], Spec = context.Spec, Store = context.Store, RunId = "run", Workspace = f.Root, RemainingCredits = 30, Role = Writer };
+  var tolerant = new LoopContext { Manifest = context.Manifest with { Execution = new(graph.Id, ExternalEdits: ExternalEditPolicy.Warn) }, Graph = graph, Node = graph.Nodes[0], Spec = context.Spec, Store = context.Store, RunId = "run", Workspace = f.Root, RemainingCredits = 30, Role = Writer };
   await middleware.OnBeforeNodeAsync(tolerant, default);
   var detected = Assert.Single(context.Store.Journal(), e => e.Kind == "ExternalEditDetected");
   Assert.Equal("repo/src/tracked.txt", Assert.Single(detected.Data.GetProperty("files").EnumerateArray()).GetString());

@@ -7,70 +7,68 @@ public sealed class InvariantVerifierMiddleware(LoopMiddlewareDefinition definit
  public Task OnAfterNodeAsync(LoopContext c, CancellationToken ct)
  {
   if (c.Node.Type != GraphNodeType.Agent || c.AgentResult is not { } result) return Task.CompletedTask;
-  try { Validate(c.Workspace, c.Spec, result, c.Manifest.HandoffHeadings, c.Role?.OutputSchemaId, c.Manifest, c.Graph, c.Manifest.Execution?.Mode == ExecutionMode.Graph && (c.Role?.Id is "Architect" or "Analyst")); }
-  catch (InvalidDataException ex)
+  // Os títulos obrigatórios formam o contrato do handoff de quem escreve; papéis somente leitura (revisor) não o substituem.
+  var headings = c.Role is { } role && !role.Capabilities.Contains(RoleCapability.Write) ? null : c.Manifest.HandoffHeadings;
+  var memories = c.CheckMemories(result.Memories, hashIgnore);
+  c.AuthorCorrections = Findings(c.Workspace, c.Spec, result, headings, c.Role?.OutputSchemaId, c.Manifest, c.Graph, c.Role?.Id is "Architect" or "Analyst", memories);
+  if (c.AuthorCorrections.Length > 0)
   {
-   var finding = new Finding("middleware-invariant-" + Identity.Text(ex.Message)[..12], c.Spec.Criteria[0].Id, ex.Message, c.Node.Id);
-   c.AgentResult = result with { Verdict = Verdict.Repair, Findings = result.Findings.Append(finding).ToArray() };
-   c.Store.Event(c.RunId, "InvariantRejected", new { node = c.Node.Id, finding.Id, finding.CriterionId, finding.Description }, c.Spec.Id);
+   c.AgentResult = result with { Verdict = Verdict.Repair, Findings = [.. result.Findings, .. c.AuthorCorrections] };
+   foreach (var finding in c.AuthorCorrections)
+    c.Store.Event(c.RunId, "InvariantRejected", new { node = c.Node.Id, finding.Id, finding.CriterionId, finding.Description }, c.Spec.Id);
   }
   return Task.CompletedTask;
  }
- public void Validate(string workspace, SpecDefinition spec, AgentResult result, string[]? headings = null, string? outputSchemaId = "agent-result-v3", Manifest? manifest = null, GraphDefinition? graph = null, bool allowPartialPass = false)
+ public Finding[] Validate(string workspace, SpecDefinition spec, AgentResult result, string[]? headings = null, string? outputSchemaId = OutputSchemaRegistry.Default, Manifest? manifest = null, GraphDefinition? graph = null, bool allowPartialPass = false)
  {
-  var valid = spec.Criteria.Select(c => c.Id).ToHashSet(StringComparer.Ordinal);
-  if (result.CoveredCriteria.Any(id => !valid.Contains(id)) || result.CoveredCriteria.Distinct(StringComparer.Ordinal).Count() != result.CoveredCriteria.Length)
-   throw new InvalidDataException("coveredCriteria contem criterios desconhecidos ou duplicados.");
-  if (result.Findings.Any(f => !valid.Contains(f.CriterionId))) throw new InvalidDataException("Finding referencia criterionId inexistente.");
-  if (System.Text.Encoding.UTF8.GetByteCount(result.Handoff) > definition.HandoffMaxBytes) throw new InvalidDataException("Handoff excede o limite configurado.");
-  var schemaId = outputSchemaId ?? "agent-result-v3";
-  if (schemaId != "agent-result-v3")
-  {
-   OutputSchemaRegistry.Validate(schemaId, result.Handoff, workspace, manifest, graph, spec);
-  }
-  else
-  {
-   if (result.Verdict == Verdict.Pass && !allowPartialPass && spec.Criteria.Any(c => !result.CoveredCriteria.Contains(c.Id))) throw new InvalidDataException("Pass exige cobertura de todos os criterios.");
-   Engine.ValidateHandoff(result.Handoff, headings);
-  }
-  foreach (var source in (result.Memories ?? []).SelectMany(m => m.Sources)) ValidateSource(workspace, source);
-  foreach (var finding in result.Findings) ValidateEvidence(workspace, finding.Evidence);
+  var catalog = File.Exists(Path.Combine(workspace, ".spec-engine", MemoryCatalog.FileName))
+   ? new MemoryCatalog(new Store(workspace), workspace) : new MemoryCatalog(workspace);
+  var memories = catalog.Check(spec.Id, "", "", result.Memories ?? [], workspace, new(hashIgnore, manifest?.AppendOnlySources), graph?.Id);
+  return Findings(workspace, spec, result, headings, outputSchemaId, manifest, graph, allowPartialPass, memories);
  }
- void ValidateEvidence(string workspace, string evidence)
+ Finding[] Findings(string workspace, SpecDefinition spec, AgentResult result, string[]? headings, string? outputSchemaId, Manifest? manifest, GraphDefinition? graph, bool allowPartialPass, CheckedMemory[] memories)
+ {
+  var findings = new List<Finding>();
+  var schemaId = outputSchemaId ?? OutputSchemaRegistry.Default;
+  foreach (var error in AgentSubmission.ResultErrors(spec, result, schemaId == OutputSchemaRegistry.Default && !allowPartialPass)) Add(error);
+  foreach (var error in Engine.HandoffErrors(result.Handoff, schemaId == OutputSchemaRegistry.Default ? headings : null, definition.HandoffMaxBytes)) Add(error);
+  if (schemaId != OutputSchemaRegistry.Default)
+  {
+   try { OutputSchemaRegistry.Validate(schemaId, result.Handoff, workspace, manifest, graph, spec); }
+   catch (InvalidDataException ex) { Add(ex.Message); }
+  }
+  if (MemoryCatalog.BatchError(memories.Length) is { } limit) Add(limit);
+  for (int i = 0; i < memories.Length; i++)
+   foreach (var error in memories[i].Errors) Add($"memories[{i}]: {error}", memories[i].Record.ValidFor.FirstOrDefault(id => spec.Criteria.Any(c => c.Id == id)));
+  foreach (var finding in result.Findings)
+   foreach (var error in EvidenceErrors(workspace, finding.Evidence ?? "")) Add($"Finding {finding.Id}: {error}", finding.CriterionId);
+  return findings.DistinctBy(f => f.Id).ToArray();
+
+  void Add(string description, string? criterion = null)
+  {
+   var id = spec.Criteria.Any(c => c.Id == criterion) ? criterion! : spec.Criteria[0].Id;
+   findings.Add(new("middleware-invariant-" + Identity.Text(id + "\n" + description)[..12], id, description, "engine_submit"));
+  }
+ }
+ static IEnumerable<string> EvidenceErrors(string workspace, string evidence)
  {
   var marker = 0;
   while ((marker = evidence.IndexOf("runs/", marker, StringComparison.Ordinal)) >= 0)
   {
-   var start = evidence.LastIndexOfAny([' ', '\t', '\n', '\r', '(', '"', '\''], marker) + 1;
+   var start = evidence.LastIndexOfAny([' ', '\t', '\n', '\r', '(', ')', ',', ';', '"', '\''], marker) + 1;
    var end = evidence.IndexOfAny([' ', '\t', '\n', '\r', ',', ';', ')', '"', '\''], marker);
    var citation = end < 0 ? evidence[start..] : evidence[start..end]; var pieces = citation.Split('#', StringSplitOptions.RemoveEmptyEntries);
-   if (pieces.Length < 3 || !pieces[1].StartsWith("sha256=", StringComparison.Ordinal) || !pieces[2].StartsWith('/'))
-    throw new InvalidDataException("Evidencia em runs/ exige caminho#sha256=<hex>#/json-pointer.");
-   var full = Paths.Inside(workspace, pieces[0]);
-   if (!File.Exists(full)) throw new InvalidDataException("Evidencia inexistente: " + pieces[0]);
-   if (!Identity.FileHash(full).Equals(pieces[1][7..], StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("SHA-256 da evidencia nao corresponde: " + pieces[0]);
+   marker = end < 0 ? evidence.Length : end;
+   if (pieces.Length != 3 || !pieces[1].StartsWith("sha256=", StringComparison.Ordinal) || !pieces[2].StartsWith('/'))
+   { yield return "Evidencia em runs/ exige caminho#sha256=<hex>#/json-pointer: " + citation; continue; }
+   if (new SourceValidation().Check(workspace, new(pieces[0], pieces[1][7..]), out var full) is { } problem) yield return problem;
+   if (full is null) continue;
+   string? error = null;
    try { using var document = JsonDocument.Parse(File.ReadAllText(full)); ResolvePointer(document.RootElement, pieces[2]); }
-   catch (KeyNotFoundException ex) { throw new InvalidDataException(ex.Message); }
-   marker += Math.Max(1, citation.Length);
+   catch (KeyNotFoundException ex) { error = ex.Message; }
+   catch (JsonException) { error = "Evidência não contém um documento JSON válido."; }
+   if (error is not null) yield return pieces[0] + ": " + error;
   }
- }
- void ValidateSource(string workspace, SourceRef source)
- {
-  if (IsHashIgnored(source.Path)) return;
-  var full = Paths.Inside(workspace, source.Path);
-  if (!File.Exists(full) || !Identity.FileHash(full).Equals(source.Hash, StringComparison.OrdinalIgnoreCase))
-   throw new InvalidDataException("Fonte citada inexistente ou com SHA-256 divergente: " + source.Path);
- }
- bool IsHashIgnored(string path)
- {
-  if (hashIgnore is null || hashIgnore.Length == 0) return false;
-  var normalized = path.Replace('\\', '/');
-  var fileName = Path.GetFileName(normalized);
-  var segments = normalized.Split('/', StringSplitOptions.RemoveEmptyEntries);
-  return hashIgnore.Any(pattern =>
-   System.IO.Enumeration.FileSystemName.MatchesSimpleExpression(pattern, normalized) ||
-   System.IO.Enumeration.FileSystemName.MatchesSimpleExpression(pattern, fileName) ||
-   segments.Any(segment => System.IO.Enumeration.FileSystemName.MatchesSimpleExpression(pattern, segment)));
  }
  static JsonElement ResolvePointer(JsonElement element, string pointer)
  {

@@ -4,10 +4,10 @@ using System.Text.RegularExpressions;
 
 namespace SpecEngine;
 
-/// <summary>Model and AI-credit settings per role, with optional repair promotion after repeated failed repairs.</summary>
+/// <summary>Model and AI-credit settings per role (fallback for runners invoked without explicit graph role settings).</summary>
 public static class RolePolicy
 {
-    public static RoleSettings For(Manifest m, Role role, int attempt, int priorCalls = 0)
+    public static RoleSettings For(Manifest m, Role role, int priorCalls = 0)
     {
         var settings = Find(m, role) ?? role switch
         {
@@ -18,24 +18,9 @@ public static class RolePolicy
         settings = settings with { Role = role };
         if (settings.Escalation?.LastOrDefault(s => s.AfterCalls <= priorCalls) is { } step)
             settings = settings with { Model = step.Model, MaxAiCredits = step.MaxAiCredits ?? settings.MaxAiCredits };
-        // attempt 1 is the implementer; attempt - 1 repairs have been started including the current one.
-        if (role == Role.Repairer && m.RepairPromotionModel is { Length: > 0 } promoted && m.RepairPromotionAfter > 0 && attempt - 1 > m.RepairPromotionAfter)
-            settings = settings with { Model = promoted };
         return settings;
     }
     private static RoleSettings? Find(Manifest m, Role role) => m.Roles?.FirstOrDefault(r => r.Role == role);
-    /// <summary>Prior invocations that drive escalation; implementer and repairer share one counter when the repairer inherits implementer settings.</summary>
-    public static int PriorCalls(Manifest m, Store store, string spec, Role role)
-    {
-        Role[] counted = role switch
-        {
-            Role.Repairer when Find(m, Role.Repairer) is null => [Role.Implementer, Role.Repairer],
-            Role.Implementer when Find(m, Role.Repairer) is null => [Role.Implementer, Role.Repairer],
-            Role.Analyst when Find(m, Role.Analyst) is null => [Role.Architect, Role.Analyst],
-            _ => [role],
-        };
-        return store.Lines<CreditRecord>(spec, CreditLedger.File).Count(r => counted.Contains(r.Role));
-    }
     public static void Validate(Manifest m)
     {
         if (m.Roles is { } roles)
@@ -43,12 +28,11 @@ public static class RolePolicy
             if (roles.Select(r => r.Role).Distinct().Count() != roles.Length) throw new InvalidDataException("Papel duplicado em roles.");
             if (roles.Any(r => string.IsNullOrWhiteSpace(r.Model) || r.MaxAiCredits is <= 0)) throw new InvalidDataException("Papel sem modelo ou com limite de créditos inválido.");
             foreach (var r in roles)
-                if (r.Escalation is { } steps && (steps.Any(s => s.AfterCalls < 1 || string.IsNullOrWhiteSpace(s.Model) || s.MaxAiCredits is <= 0)
-                    || steps.Zip(steps.Skip(1)).Any(p => p.Second.AfterCalls <= p.First.AfterCalls)))
-                    throw new InvalidDataException($"roles[{r.Role}].escalation: afterCalls >= 1 estritamente crescente, modelo e créditos válidos.");
+                if (!EscalationPolicy.IsValid(r.Escalation))
+                    throw new InvalidDataException($"roles[{r.Role}].escalation: {EscalationPolicy.Rule}");
         }
-        if (m.CreditBudget is <= 0 || m.AnalyzeEvery < 0 || m.MaxAnalystRuns is < 0 or > 10 || m.AnalystTunedAfter is < 0 or > 10 || m.RepairPromotionAfter < 0 || m.AddendumTimeoutSeconds < 1 || m.MaxToolCalls is < 1 or > 10000)
-            throw new InvalidDataException("Orçamento de créditos, analista, promoção, adendos ou ferramentas inválido.");
+        if (m.CreditBudget is <= 0 || m.AddendumTimeoutSeconds < 1 || m.MaxToolCalls is < 1 or > 10000)
+            throw new InvalidDataException("Orçamento de créditos, adendos ou ferramentas inválido.");
     }
 }
 
@@ -60,10 +44,11 @@ public static class SpecProfilePolicy
     public static SpecProfile? Find(Manifest m, string specId) =>
         m.SpecProfiles?.Values.FirstOrDefault(p => p.Specs.Contains(specId, StringComparer.Ordinal));
 
-    /// <summary>Effective manifest for one spec: profile roles replace same-role entries; budgets are overridden when set.</summary>
+    /// <summary>Effective manifest for one spec: profile roles replace same-role entries; budgets and per-role run limits are overridden when set.</summary>
     public static Manifest For(Manifest m, string specId) => Find(m, specId) is { } p
         ? m with { Roles = Merge(m.Roles, p.Roles), ContextChars = p.ContextChars ?? m.ContextChars, MaxToolCalls = p.MaxToolCalls ?? m.MaxToolCalls,
-            CreditBudget = p.CreditBudget ?? m.CreditBudget }
+            CreditBudget = p.CreditBudget ?? m.CreditBudget,
+            Execution = p.MaxRoleRuns is { Count: > 0 } ? (m.Execution ?? new()) with { MaxRoleRuns = RoleRunLimits.Merge(m.Execution?.MaxRoleRuns, p.MaxRoleRuns) } : m.Execution }
         : m;
 
     /// <summary>Authority files this spec's profile may edit (empty when none).</summary>
@@ -88,8 +73,8 @@ public static class SpecProfilePolicy
         foreach (var (name, p) in m.SpecProfiles ?? [])
         {
             Paths.Id(name);
-            if (p.Specs is null || p.Roles is null && p.ContextChars is null && p.MaxToolCalls is null && p.AuthorityWrites is null && p.CreditBudget is null && p.Graph is null)
-                throw new InvalidDataException($"specProfiles.{name}: specs e ao menos uma substituição (roles, contextChars, maxToolCalls, authorityWrites, creditBudget) são obrigatórios.");
+            if (p.Specs is null || p.Roles is null && p.ContextChars is null && p.MaxToolCalls is null && p.AuthorityWrites is null && p.CreditBudget is null && p.Graph is null && p.MaxRoleRuns is null)
+                throw new InvalidDataException($"specProfiles.{name}: specs e ao menos uma substituição (roles, contextChars, maxToolCalls, authorityWrites, creditBudget, graph, maxRoleRuns) são obrigatórios.");
             if (p.Graph is not null && !(m.Graphs ?? []).Any(g => g.Id == p.Graph))
                 throw new InvalidDataException($"specProfiles.{name}: grafo inexistente: {p.Graph}.");
             if (p.ContextChars is < 1024 || p.MaxToolCalls is < 1 or > 10000)
@@ -193,7 +178,6 @@ public static partial class VerifyAddenda
 /// <summary>Analyst-proposed decomposition into a sequential chain of 2..5 subspecs.</summary>
 public static partial class SplitPlanner
 {
-    public const string ProposalFile = "split-proposal.json";
     [GeneratedRegex(@"^R\d+-\d+")] private static partial Regex RepairTag();
     public static string[] Validate(Manifest m, SpecDefinition spec, SplitProposal p)
     {
@@ -220,36 +204,13 @@ public static partial class SplitPlanner
         return errors.ToArray();
     }
 
-    /// <summary>Applies the pending proposal: writes subspec documents, rewrites the manifest and resets the parent state.</summary>
-    public static string[] Apply(string manifestPath, string specId)
-    {
-        var raw = ManifestSources.Read(manifestPath);
-        var m = Engine.Load(manifestPath); Engine.Validate(m);
-        var parent = m.Specs.SingleOrDefault(s => s.Id == specId) ?? throw new InvalidDataException("Spec desconhecida: " + specId);
-        var store = new Store(m.Workspace); using var writer = store.Lock();
-        var state = store.Read<RunState>(specId, "state.json");
-        var proposalPath = Path.Combine(store.SpecDir(specId), ProposalFile);
-        if (state?.PendingSplit is null || !File.Exists(proposalPath)) throw new InvalidOperationException("Nenhuma proposta de divisão pendente para " + specId);
-        if (Identity.FileHash(proposalPath) != state.PendingSplit) throw new InvalidDataException("Proposta de divisão alterada após o registro; aprovação recusada.");
-        var proposal = Json.Decode<SplitProposal>(File.ReadAllText(proposalPath));
-        var ids = Materialize(manifestPath, raw, m, parent, proposal);
-        store.Write(specId, "applied-split.json", new { proposal = state.PendingSplit, subspecs = ids, at = DateTimeOffset.UtcNow });
-        store.Write(specId, "state.json", state with
-        {
-            Phase = Phase.Pending, PendingSplit = null, Attempts = 0, LastAnalyzedAttempt = 0, At = DateTimeOffset.UtcNow,
-            Message = "Divisão aprovada e aplicada: " + string.Join(", ", ids) + "; esta spec retoma depois delas.",
-        });
-        store.Event(Guid.NewGuid().ToString("N"), "SplitApplied", new { parent = specId, subspecs = ids }, specId);
-        return ids;
-    }
-
     internal const string GraphCheckpoint = "graph-split.json";
     internal sealed record GraphSplit(SplitProposal Proposal, string ManifestHash, string ContractHash, Dictionary<string, string?> Outputs, DateTimeOffset At);
 
     internal static void ApplyGraph(string path, Manifest manifest, SpecDefinition parent, Store store, GraphSplit split, bool recovering)
     {
         using var writer = store.Lock();
-        if (manifest.Execution is not { Mode: ExecutionMode.Graph, AutoApproveSplits: true })
+        if (manifest.Execution is not { AutoApproveSplits: true })
             throw new InvalidOperationException("Manifesto ou política de divisão mudou durante a execução: " + parent.Id);
         var manifestHash = ManifestSources.Hash(path);
         if (manifestHash != split.ManifestHash && !ExternalEdits.Accept(manifest, store, "split-manifest", parent.Id, split.ManifestHash, manifestHash, parent.Id))
@@ -288,13 +249,12 @@ public static partial class SplitPlanner
         var specs = raw.Specs.SelectMany(s => s.Id == parent.Id ? created.Append(newParent) : [s]).ToArray();
         var ids = created.Select(c => c.Id).ToArray();
         string[] IncludeChildren(string[] members) => members.Contains(parent.Id, StringComparer.Ordinal) ? [.. members, .. ids] : members;
-        var updated = raw with { Specs = specs };
-        if (m.Execution?.Mode == ExecutionMode.Graph)
-            updated = updated with
-            {
-                SpecProfiles = raw.SpecProfiles?.ToDictionary(kv => kv.Key, kv => kv.Value with { Specs = IncludeChildren(kv.Value.Specs) }),
-                Objectives = raw.Objectives?.Select(o => o with { Specs = IncludeChildren(o.Specs) }).ToArray(),
-            };
+        var updated = raw with
+        {
+            Specs = specs,
+            SpecProfiles = raw.SpecProfiles?.ToDictionary(kv => kv.Key, kv => kv.Value with { Specs = IncludeChildren(kv.Value.Specs) }),
+            Objectives = raw.Objectives?.Select(o => o with { Specs = IncludeChildren(o.Specs) }).ToArray(),
+        };
         Engine.Validate(ManifestComposition.Resolve(updated with { Workspace = m.Workspace }), documents.Keys.ToHashSet(StringComparer.Ordinal));
         beforeWrite?.Invoke();
         foreach (var (relative, document) in documents)
@@ -305,14 +265,6 @@ public static partial class SplitPlanner
         }
         ManifestSources.Save(manifestPath, raw, updated, Compact);
         return ids;
-    }
-    public static void Discard(Manifest m, string specId)
-    {
-        var store = new Store(m.Workspace); using var writer = store.Lock();
-        var state = store.Read<RunState>(specId, "state.json");
-        if (state?.PendingSplit is null) throw new InvalidOperationException("Nenhuma proposta de divisão pendente para " + specId);
-        store.Write(specId, "state.json", state with { PendingSplit = null, At = DateTimeOffset.UtcNow, Message = "Proposta de divisão descartada explicitamente." });
-        store.Event(Guid.NewGuid().ToString("N"), "SplitDiscarded", new { parent = specId, proposal = state.PendingSplit }, specId);
     }
     private static readonly JsonSerializerOptions Compact = new(Json.Options) { DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull };
     private static string Document(SpecDefinition parent, SplitProposal p, SubspecProposal s)

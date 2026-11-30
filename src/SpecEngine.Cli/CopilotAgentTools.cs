@@ -5,7 +5,7 @@ using Microsoft.Extensions.AI;
 using SpecEngine;
 namespace SpecEngine.Cli;
 
-public sealed class CopilotSubmission(SpecDefinition spec,Role role,bool allowPartialPass = false)
+public sealed class CopilotSubmission(SpecDefinition spec,Role role,bool allowPartialPass = false,bool graphValidatesResult = false)
 {
  public const string ReservedMessage="orçamento reservado ao envio; chame apenas engine_submit agora.";
  private AgentResult? result;
@@ -15,7 +15,7 @@ public sealed class CopilotSubmission(SpecDefinition spec,Role role,bool allowPa
  public bool SubmitOnly{get=>submitOnly;set=>submitOnly=value;}
  public void EnsureOpen(string toolName){if(submitOnly)throw new InvalidDataException($"Falha de {toolName}: {ReservedMessage}");}
  public string Submit(AgentSubmission submission)=>SubmitElement(JsonSerializer.SerializeToElement(submission,Json.Options));
- public string SubmitElement(JsonElement value){try{result=AgentSubmission.Parse(value,spec,role,allowPartialPass);return "Resultado registrado.";}catch(InvalidDataException ex){throw new InvalidDataException("Falha de engine_submit: "+Redaction.Apply(ex.Message));}}
+ public string SubmitElement(JsonElement value){try{result=AgentSubmission.Parse(value,spec,role,allowPartialPass,graphValidatesResult);return "Resultado registrado.";}catch(InvalidDataException ex){throw new InvalidDataException("Falha de engine_submit: "+Redaction.Apply(ex.Message));}}
  public AgentResult Complete(AgentUsage usage,string? detail=null)=>result is null?throw new InvalidDataException("Agente não enviou engine_submit; texto livre não conclui execução."+(detail is null?"":" "+detail)):result with{Usage=usage};
 }
 public static class CopilotAgentTools

@@ -105,7 +105,7 @@ public class ContextIndexTests
     public void ContextPackEmbedsContractsAndHandsOffOnlyWrittenRereadAndEvidence()
     {
         using var f = new Fixture(); var store = new Store(f.Root);
-        var m = f.Manifest with { Execution = new ExecutionSettings(ExecutionMode.Graph, Context: new ContextSettings(Evidence: ["runs/**"])) };
+        var m = f.Manifest with { Execution = new ExecutionSettings(Context: new ContextSettings(Evidence: ["runs/**"])) };
         Directory.CreateDirectory(Path.Combine(f.Root, "runs"));
         File.WriteAllText(Path.Combine(f.Root, "src", "Calc.cs"), Calc);
         File.WriteAllText(Path.Combine(f.Root, "src", "Once.cs"), "class Once {}");

@@ -10,6 +10,11 @@ public sealed record TraceRun(string ObjectiveId, string RunId, string SpecId, s
 public sealed record TraceFile(string ObjectiveId, string RunId, string Path, string Hash, long Bytes, DateTimeOffset UpdatedAt);
 public sealed record TraceSearchHit(string ObjectiveId, string RunId, string Path, int Line, string Text);
 
+/// <summary>
+/// Trace = payload e telemetria por execução (corpos redigidos de prompts/ferramentas, uso de créditos, diffs, resumo final), para análise e otimização do harness.
+/// O fluxo de controle (nós, arestas, rejeições, invocações, intenção/confirmação de ferramentas com hashes) vive só no journal (<see cref="Store.Event"/>).
+/// As duas fontes se ligam por <c>runId</c>/<c>executionId</c>, <c>nodePath</c> e <c>callId</c>; nenhum fato é gravado nos dois.
+/// </summary>
 public sealed class TraceStore
 {
     private static readonly Regex JsonSecret = new(@"(?i)(?<prefix>['""]?(?:password|secret|token|apikey|api_key)['""]?\s*[:=]\s*['""]?)(?<value>[^\s'"",}\]]+)", RegexOptions.Compiled);
@@ -51,10 +56,11 @@ public sealed class TraceStore
         buffered.Enqueue((at, line));
     }
 
-    public void Tool(Manifest manifest, SpecDefinition spec, string runId, string name, string arguments, string? result, long elapsedMs, bool failed, string? error = null, string? graphId = null, string? nodePath = null)
+    /// <summary>Corpos redigidos de E/S de ferramenta. O journal guarda só os hashes da mesma chamada (<c>callId</c>).</summary>
+    public void Tool(Manifest manifest, SpecDefinition spec, string runId, string name, string arguments, string? result, long elapsedMs, bool failed, string? error = null, string? graphId = null, string? nodePath = null, string? callId = null)
     {
         JsonElement parsedArguments; try { parsedArguments = Json.Decode<JsonElement>(arguments); } catch (JsonException) { parsedArguments = Json.Decode<JsonElement>(Json.Encode(new { raw = arguments })); }
-        var payload = new { tool = name, arguments = parsedArguments, result = result is null ? null : Sanitize(result), elapsedMs, failed, error = error is null ? null : Sanitize(error) };
+        var payload = new { callId, tool = name, arguments = parsedArguments, result = result is null ? null : Sanitize(result), elapsedMs, failed, error = error is null ? null : Sanitize(error) };
         AppendRaw(ObjectiveId(manifest, spec), runId, failed ? "ToolFailed" : "ToolCompleted", JsonSerializer.Serialize(payload, Compact), graphId, spec.Id, nodePath);
     }
 

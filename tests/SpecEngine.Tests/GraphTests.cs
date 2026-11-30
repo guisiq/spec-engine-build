@@ -101,7 +101,7 @@ public sealed class GraphTests
         var graph = ValidGraph();
         var manifest = WithGraph(fixture, graph, Role("Implementer"), Role("Auditor")) with
         {
-            Execution = new(ExecutionMode.Graph, graph.Id),
+            Execution = new(graph.Id),
             Middleware = [new("invariant-verifier")],
         };
         var calls = 0;
@@ -130,7 +130,7 @@ public sealed class GraphTests
         var graph = ValidGraph();
         var manifest = WithGraph(fixture, graph, Role("Implementer"), Role("Auditor")) with
         {
-            Execution = new(ExecutionMode.Graph, graph.Id),
+            Execution = new(graph.Id),
             Middleware = [new("invariant-verifier")],
         };
         var runner = new CustomGraphRunner((_, _) =>
@@ -156,7 +156,7 @@ public sealed class GraphTests
         var manifest = WithGraph(fixture, graph, Role("Implementer"), Role("Auditor")) with
         {
             Verification = [new("check", "dotnet", ["--version"]), new("other", "dotnet", ["--info"])],
-            Execution = new(ExecutionMode.Graph, graph.Id),
+            Execution = new(graph.Id),
             Middleware = [new("invariant-verifier")],
         };
         var runner = new CustomGraphRunner((_, _) => Task.FromResult(new AgentResult(Verdict.Pass, "ok", ["C1"], [], Handoff)));
@@ -174,7 +174,7 @@ public sealed class GraphTests
         var manifest = WithGraph(fixture, graph, Role("Implementer"), Role("Auditor")) with
         {
             Graphs = [graph, second],
-            Execution = new(ExecutionMode.Graph, graph.Id),
+            Execution = new(graph.Id),
             SpecProfiles = new() { ["analysis"] = new(["001"], Graph: second.Id) },
         };
         Engine.Validate(manifest);
@@ -192,7 +192,7 @@ public sealed class GraphTests
         {
             Graphs = [graph],
             RoleSets = [new("default", [Role("Implementer"), Role("Reviewer")])],
-            Execution = new(ExecutionMode.Graph, graph.Id),
+            Execution = new(graph.Id),
             Middleware = [new("invariant-verifier")],
             SpecProfiles = new() { ["profile"] = new(["001"], Roles: [new(SpecEngine.Role.Implementer, "profile-model", 20)], MaxToolCalls: 5, CreditBudget: 100) },
         };
@@ -231,7 +231,7 @@ public sealed class GraphTests
         {
             Graphs = [graph],
             RoleSets = [new("default", [Role("Architect"), Role("Implementer"), Role("Reviewer")])],
-            Execution = new(ExecutionMode.Graph, graph.Id),
+            Execution = new(graph.Id),
             Middleware = [new("invariant-verifier")],
         };
         var runner = new FakeRunner((request, _) => Task.FromResult(new AgentResult(Verdict.Pass, "ok",
@@ -252,7 +252,7 @@ public sealed class GraphTests
         {
             Specs = [first, second], Graphs = [graph],
             RoleSets = [new("default", [Role("Implementer") with { Capabilities = [RoleCapability.Read, RoleCapability.Write] }, Role("Reviewer")])],
-            Execution = new(ExecutionMode.Graph, graph.Id),
+            Execution = new(graph.Id),
             Middleware = [new("invariant-verifier")],
         };
         var path = Path.Combine(fixture.Root, "src", "result.txt");
@@ -280,7 +280,7 @@ public sealed class GraphTests
         var manifest = fixture.Manifest with
         {
             Graphs = [graph], RoleSets = [new("default", [Role("Implementer"), Role("Reviewer")])],
-            Execution = new(ExecutionMode.Graph, graph.Id), Middleware = [new("invariant-verifier")],
+            Execution = new(graph.Id), Middleware = [new("invariant-verifier")],
         };
         var runner = new FakeRunner((request, _) => Task.FromResult(new AgentResult(Verdict.Pass, "ok", ["C1"], [], Handoff,
             VerifyAddenda: request.Role == SpecEngine.Role.Reviewer ? [new("check-extra", "critério", "return 1;")] : null,
@@ -303,7 +303,7 @@ public sealed class GraphTests
         var manifest = fixture.Manifest with
         {
             Graphs = [graph], RoleSets = [new("default", [Role("Implementer"), auditor])],
-            Execution = new(ExecutionMode.Graph, graph.Id),
+            Execution = new(graph.Id),
         };
         Assert.Contains("promptTemplateRef inexistente", Assert.Throws<InvalidDataException>(() => Engine.Validate(manifest)).Message);
         Directory.CreateDirectory(Path.Combine(fixture.Root, "roles"));
@@ -483,19 +483,20 @@ public sealed class GraphTests
             new("review", "repair", 0, null),
         ], MaxVisits: 4);
         var manifest = WithGraph(fixture, graph, Role("Implementer"), new("Repairer", [RoleCapability.Read, RoleCapability.Write], ["files.read"], "agent-result-v3", "test-model"), Role("Reviewer"));
+        var source = Path.Combine(fixture.Root, "src", "a.cs"); File.WriteAllText(source, "class A {}");
         var prompts = new List<(string Node, string Prompt)>();
         var reviews = 0;
         var runner = new CustomGraphRunner((request, _) =>
         {
             prompts.Add((request.Node.Id, request.Prompt));
             if (request.Role.Id == "Reviewer" && ++reviews == 1)
-                return Task.FromResult(new AgentResult(Verdict.Repair, "falta teste", ["C1"], [new("F1", "C1", "Teste de borda ausente", "tests/x.cs sem caso vazio")], "revisão", Usage: new(1, "fake")));
+                return Task.FromResult(new AgentResult(Verdict.Repair, "falta teste", ["C1"], [new("F1", "C1", "Teste de borda ausente", "tests/x.cs sem caso vazio")], "revisão",
+                    VerifyAddenda: [new("check-borda", "cobre entrada vazia", "checks/borda.cs")], Usage: new(1, "fake")));
             var handoff = request.Node.Id == "repair" ? "corrigi " + (reviews == 0 ? "check" : "F1") : "feito";
             if (request.Node.Id == "implement")
-                return Task.FromResult(new AgentResult(Verdict.Pass, "implement ok", [], [], handoff,
-                    Memories: [new(MemoryKind.Decision, "usar cache por hash", [new("src/a.cs", "ABC")], Condition: "entrada estável")],
-                    Progress: new("orçamento curto", "rodar gate", ["cache corrompido"]),
-                    VerifyAddenda: [new("check-borda", "cobre entrada vazia", "checks/borda.cs")], Usage: new(1, "fake")));
+                return Task.FromResult(new AgentResult(Verdict.Repair, "implementação parcial", [], [], handoff,
+                    Memories: [new(MemoryKind.Decision, "usar cache por hash", [new("src/a.cs", Identity.FileHash(source))], Condition: "entrada estável")],
+                    Progress: new("orçamento curto", "rodar gate", ["cache corrompido"]), Usage: new(1, "fake")));
             return Task.FromResult(new AgentResult(Verdict.Pass, request.Node.Id + " ok", ["C1"], [], handoff, Progress: new("fim", "rodar gate", ["cache corrompido"]), Usage: new(1, "fake")));
         });
         var gateRuns = 0;
@@ -518,17 +519,25 @@ public sealed class GraphTests
         Assert.Contains("Critérios declarados cobertos: nenhum; ainda não cobertos: C1", firstRepair);
         Assert.Contains("Motivo de parada: orçamento curto", firstRepair);
         Assert.Contains("Decision: usar cache por hash [fontes: src/a.cs] (condição: entrada estável)", firstRepair);
-        Assert.Contains("- check-borda (checks/borda.cs): cobre entrada vazia", firstRepair);
         var secondRepair = prompts.Where(p => p.Node == "repair").Skip(1).First().Prompt;
-        Assert.Contains("[F1] critério C1: Teste de borda ausente", secondRepair);
+        Assert.Contains("- check-borda (checks/borda.cs): cobre entrada vazia", secondRepair);
+        var key = TaskLedger.Key("C1", "Teste de borda ausente");
+        Assert.Contains($"[{key}] critério C1", secondRepair);
+        Assert.Contains("Teste de borda ausente", secondRepair);
         Assert.Contains("tests/x.cs sem caso vazio", secondRepair);
         Assert.DoesNotContain("FALHAS DO GATE", secondRepair);
         var secondReview = prompts.Where(p => p.Node == "review").Skip(1).First().Prompt;
-        Assert.Contains("ACHADOS LEVANTADOS ANTES POR review (Reviewer)", secondReview);
-        Assert.Contains("[F1]", secondReview);
+        Assert.Contains("ACHADOS ABERTOS (ledger da spec", secondReview);
+        Assert.Contains($"[{key}]", secondReview);
         Assert.Contains("corrigi F1", secondReview);
         Assert.Contains("reutilize o mesmo id", secondReview);
-        Assert.Contains(new Store(fixture.Root).Journal(), e => e.Kind == "StepInputBuilt" && e.Data.GetProperty("node").GetString() == "repair");
+        var journal = new Store(fixture.Root).Journal();
+        Assert.Contains(journal, e => e.Kind == "StepInputBuilt" && e.Data.GetProperty("node").GetString() == "repair" && !e.Data.TryGetProperty("text", out _));
+        Assert.DoesNotContain(journal, e => e.Data.GetRawText().Contains("ENTRADA DESTA ETAPA", StringComparison.Ordinal));
+        Assert.All(journal.Where(e => e.Kind == "NodeEntered"), e => Assert.All(e.Data.GetProperty("input").EnumerateObject(), p => Assert.True(p.Value.GetString()!.Length <= 200)));
+        var traces = Directory.EnumerateFiles(Path.Combine(fixture.Root, ".spec-engine", "traces"), "trace.jsonl", SearchOption.AllDirectories).Select(File.ReadAllText).ToArray();
+        Assert.Contains(traces, t => t.Contains("\"StepInput\"", StringComparison.Ordinal) && t.Contains("ENTRADA DESTA ETAPA", StringComparison.Ordinal));
+        Assert.DoesNotContain(traces, t => t.Contains("\"NodeEntered\"", StringComparison.Ordinal));
     }
 
     private sealed class FuncVerifier(Func<Manifest, CommandResult[]> run) : IVerifier

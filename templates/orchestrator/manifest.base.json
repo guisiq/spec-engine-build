@@ -60,7 +60,6 @@
     "carry-forward.md",
     "loop/next.json"
   ],
-  "maxAttempts": 10,
   "contextChars": 164000,
   "agentTimeoutSeconds": 3600,
   "model": "mai-code-2",
@@ -117,15 +116,8 @@
     }
   ],
   "creditBudget": 560,
-  "analyzeEvery": 2,
-  "maxAnalystRuns": 5,
-  "repairPromotionAfter": 0,
-  "snapshotExclude": [
-    "runs"
-  ],
   "addendumTimeoutSeconds": 600,
   "maxToolCalls": 400,
-  "analystTunedAfter": 3,
   "autoCommit": true,
   "mcpServers": {
     "huggingface": {
@@ -213,10 +205,6 @@
       ],
       "contextChars": 480000,
       "maxToolCalls": 800,
-      "authorityWrites": [
-        "plano.base.md",
-        "protocolo.base.md"
-      ],
       "creditBudget": 1900
     },
     "contexto-grande": {

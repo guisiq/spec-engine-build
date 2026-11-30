@@ -37,27 +37,6 @@ public sealed class CompositionRepairTests
         Assert.Contains("lastNode", state);
         Assert.Contains("work", state);
     }
-
-    [Fact]
-    public async Task CompletionHashIgnoresOnlyDeclaredExperimentPaths()
-    {
-        using var fixture = new Fixture();
-        var experiments = Path.Combine(fixture.Root, "experiments");
-        Directory.CreateDirectory(experiments);
-        File.WriteAllText(Path.Combine(experiments, "baseline.json"), "antes");
-        var manifest = fixture.Manifest with { HashIgnore = ["experiments"] };
-        var calls = 0;
-        var pass = new AgentResult(Verdict.Pass, "ok", ["C1"], [], "implementado");
-        var runner = new FakeRunner((_, _) => { calls++; return Task.FromResult(pass); });
-
-        Assert.Equal(Phase.Done, (await new Engine(runner, new FakeVerifier()).RunAsync(manifest, "001", "V1", default)).Phase);
-        File.WriteAllText(Path.Combine(experiments, "baseline.json"), "depois");
-        Assert.Equal(Phase.Done, (await new Engine(runner, new FakeVerifier()).RunAsync(manifest, "001", "V1", default)).Phase);
-        Assert.Equal(2, calls);
-
-        File.WriteAllText(Path.Combine(fixture.Root, "src", "codigo.cs"), "mudanca");
-        await Assert.ThrowsAsync<InvalidOperationException>(() => new Engine(runner, new FakeVerifier()).RunAsync(manifest, "001", "V1", default));
-    }
 }
 
 public sealed class CompositionRepairGraphRunner(Func<GraphAgentRequest, CancellationToken, Task<AgentResult>> action) : IGraphAgentRunner

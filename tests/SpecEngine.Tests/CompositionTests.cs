@@ -78,17 +78,6 @@ public sealed class CompositionTests
         File.WriteAllText(Path.Combine(fixture.Root, "imports", "b.json"), Json.Encode(new GraphModule(["a.json"], null, null, null)));
         Assert.Contains("Ciclo de imports", Assert.Throws<InvalidDataException>(() => Engine.Validate(fixture.Manifest with { Imports = ["imports/a.json"] })).Message);
     }
-
-    [Fact]
-    public void DiagnosticGuardCountsOnlyConsecutiveDiagnosticIterations()
-    {
-        using var fixture = new Fixture();
-        var manifest = fixture.Manifest with { MaxConsecutiveDiagnosticIterations = 2 };
-        var diagnostic = new ProgressRecord("001", 1, "x", global::SpecEngine.Role.Repairer, "a", "a", [], [], "falha", [], "rever", DateTimeOffset.UtcNow);
-        Assert.False(ManifestComposition.DiagnosticGuardTripped(manifest, manifest.Specs[0], [diagnostic]));
-        Assert.True(ManifestComposition.DiagnosticGuardTripped(manifest, manifest.Specs[0], [diagnostic, diagnostic]));
-        Assert.False(ManifestComposition.DiagnosticGuardTripped(manifest, manifest.Specs[0], [diagnostic, diagnostic, diagnostic with { DiscardedHypotheses = ["uma hipótese"] }]));
-    }
 }
 
 public sealed class CompositionGraphRunner(Func<GraphAgentRequest, CancellationToken, Task<AgentResult>> action) : IGraphAgentRunner

@@ -97,10 +97,7 @@ public static partial class LoopPlanner
         var proposal = Json.Decode<LoopProposal>(File.ReadAllText(path));
         var errors = Check(l, proposal, state.Iteration + 1)
             .Concat((proposal.Specs ?? []).Select(s => s.Profile).Append(proposal.AnalysisProfile).OfType<string>()
-                .Where(name => m.SpecProfiles?.ContainsKey(name) != true).Distinct().Select(name => $"perfil desconhecido em specProfiles: {name}."))
-            .Concat((proposal.Specs ?? []).Select(s => s.Profile).Append(proposal.AnalysisProfile).OfType<string>()
-                .Where(name => m.SpecProfiles?.GetValueOrDefault(name)?.AuthorityWrites is { Length: > 0 }).Distinct()
-                .Select(name => $"perfil {name} libera arquivos de autoridade e não pode ser usado por propostas do loop.")).ToArray();
+                .Where(name => m.SpecProfiles?.ContainsKey(name) != true).Distinct().Select(name => $"perfil desconhecido em specProfiles: {name}.")).ToArray();
         if (errors.Length > 0) throw new InvalidDataException("Proposta do loop inválida: " + string.Join("; ", errors));
         if (proposal.Decision == LoopDecision.Stop)
         { Save(store, state with { AppliedProposalHash = hash, PendingProposalHash = null, Message = "Parada decidida: " + proposal.Rationale, At = DateTimeOffset.UtcNow }); return new(Outcome.Stopped, proposal.Rationale, [], proposal); }

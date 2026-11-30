@@ -4,132 +4,39 @@ using Xunit;
 
 namespace SpecEngine.Tests;
 
-public class AnalystAndCommitTests
+public class CommitTests
 {
     private const string Handoff = "## Contracts implemented\nOk\n## Public API\nOk\n## Decisions\nOk\n## Tests and gates\nOk\n## Known limitations\nOk";
     private static AgentResult Pass => new(Verdict.Pass, "ok", ["C1"], [], Handoff, Usage: new(1, "test"));
     private static AgentResult Repair => Pass with { Verdict = Verdict.Repair, Summary = "Falta reparar", Findings = [new("F1", "C1", "Reparar", "teste")] };
 
-    [Theory]
-    [InlineData(1, 6)]
-    [InlineData(2, 12)]
-    public async Task FiveAnalysesPromoteOnFourthAndBlockOnSixthEvenWithUnlimitedAttempts(int analyzeEvery, int expectedAttempts)
+    private static Manifest Applied(Manifest manifest, int? maxVisits = null)
     {
-        using var f = new Fixture();
-        var m = f.Manifest with { MaxAttempts = 0, CreditBudget = 100, AnalyzeEvery = analyzeEvery };
-        var analyses = new List<ExecutionEnvelope>();
-        var implementationContexts = new List<string>();
-        var runner = new FakeRunner((r, _) =>
-        {
-            if (r.Role == Role.Analyst)
-            {
-                analyses.Add(r.Envelope!);
-                Assert.Contains("runs.history", r.Context);
-                Assert.Contains("writableRoots", r.Context);
-                if (analyses.Count >= 4) Assert.Contains("PERFIL TUNADO", r.Context);
-                return Task.FromResult(Pass with { Summary = $"Orientação {analyses.Count}" });
-            }
-            implementationContexts.Add(r.Context);
-            return Task.FromResult(Repair);
-        });
-        var state = await new Engine(runner, new FakeVerifier()).RunAsync(m, "001", "V1", default);
-        Assert.Equal(Phase.Blocked, state.Phase);
-        Assert.Equal(expectedAttempts, state.Attempts);
-        Assert.Equal(5, state.AnalystRuns);
-        Assert.Equal(analyzeEvery * 5, state.LastAnalyzedAttempt);
-        Assert.Contains("Limite de análises", state.Message);
-        Assert.Equal(["analyst-standard", "analyst-standard", "analyst-standard", "analyst-tuned", "analyst-tuned"], analyses.Select(e => e.Profile));
-        Assert.Equal([1, 2, 3, 4, 5], analyses.Select(e => e.AnalysisNumber!.Value));
-        Assert.Single(analyses.Select(e => e.Model).Distinct());
-        Assert.Contains(Json.Encode("Orientação 5"), implementationContexts[^1]);
-        var resumed = new FakeRunner((_, _) => throw new Xunit.Sdk.XunitException("Não deve chamar agente ao retomar com orçamento de análises esgotado."));
-        var again = await new Engine(resumed, new FakeVerifier()).RunAsync(m, "001", "V1", default);
-        Assert.Equal(5, again.AnalystRuns);
-        Assert.Equal(expectedAttempts, again.Attempts);
+        var applied = DefaultGraph.Apply(manifest);
+        Engine.Validate(applied);
+        return maxVisits is { } visits ? applied with { Graphs = [applied.Graphs![0] with { MaxVisits = visits }] } : applied;
     }
 
-    [Fact]
-    public async Task PersistedAnalystCountContinuesAcrossNewEngineInvocation()
-    {
-        using var f = new Fixture();
-        var store = new Store(f.Root);
-        store.Write("001", "state.json", new RunState("001", Phase.Blocked, 3, null, null, [], "Interrompido", DateTimeOffset.UtcNow, 3, 2));
-        var analyses = new List<ExecutionEnvelope>();
-        var runner = new FakeRunner((r, _) =>
-        {
-            if (r.Role == Role.Analyst) analyses.Add(r.Envelope!);
-            return Task.FromResult(r.Role == Role.Analyst ? Pass : Repair);
-        });
-        var state = await new Engine(runner, new FakeVerifier()).RunAsync(
-            f.Manifest with { MaxAttempts = 0, CreditBudget = 100, AnalyzeEvery = 1 }, "001", "V1", default);
-        Assert.Equal([4, 5], analyses.Select(e => e.AnalysisNumber!.Value));
-        Assert.All(analyses, e => Assert.Equal("analyst-tuned", e.Profile));
-        Assert.Equal(5, state.AnalystRuns);
-        Assert.Equal(Phase.Blocked, state.Phase);
-    }
-
-    [Fact]
-    public async Task AnalystCanStopOnOperationalImpedimentWithoutInvokingArchitect()
-    {
-        using var f = new Fixture();
-        var roles = new List<Role>();
-        var runner = new FakeRunner((r, _) =>
-        {
-            roles.Add(r.Role);
-            return Task.FromResult(r.Role == Role.Analyst ? Pass with { Verdict = Verdict.Blocked, Summary = "Arquivo exigido fora das raízes autorizadas." } : Repair);
-        });
-        var state = await new Engine(runner, new FakeVerifier()).RunAsync(
-            f.Manifest with { MaxAttempts = 0, CreditBudget = 100, AnalyzeEvery = 1 }, "001", "V1", default);
-        Assert.Equal([Role.Implementer, Role.Analyst], roles);
-        Assert.Equal(Phase.Blocked, state.Phase);
-        Assert.Equal(1, state.AnalystRuns);
-        Assert.Contains("raízes autorizadas", state.Message);
-    }
-
-    [Fact]
-    public async Task AnalystFindingsAndAdviceReachRepairer()
-    {
-        using var f = new Fixture();
-        var runner = new FakeRunner((r, _) =>
-        {
-            if (r.Role == Role.Implementer) return Task.FromResult(Repair);
-            if (r.Role == Role.Analyst) return Task.FromResult(Pass with
-            {
-                Summary = "Inspecionar o caminho correto.",
-                Findings = [new("analysis-case", "C1", "Cobrir caso novo", "exec anterior")],
-                Progress = new("Causa isolada", "Escrever src/novo.cs")
-            });
-            if (r.Role == Role.Repairer)
-            {
-                Assert.Contains("analysis-case", r.Context);
-                Assert.Contains("Inspecionar o caminho correto.", r.Context);
-                Assert.Contains("Escrever src/novo.cs", r.Context);
-            }
-            return Task.FromResult(Pass);
-        });
-        var state = await new Engine(runner, new FakeVerifier()).RunAsync(f.Manifest with { AnalyzeEvery = 1 }, "001", "V1", default);
-        Assert.Equal(Phase.Done, state.Phase);
-        Assert.Equal(1, state.AnalystRuns);
-    }
+    private static Task<GraphExecutionResult?> RunAsync(Manifest manifest, IAgentRunner runner, IVerifier? verifier = null, IAddendumRunner? addenda = null) =>
+        GraphSequence.RunAsync(manifest, manifest.Specs[0], new GraphExecutor(runner, verifier ?? new FakeVerifier()), default, addenda);
 
     [Fact]
     public async Task ExecutionToolsAreScopedPaginatedAndRedacted()
     {
         using var f = new Fixture();
-        var m = f.Manifest;
+        var m = Applied(f.Manifest);
         var store = new Store(f.Root);
-        var env = new ExecutionEnvelope("old", Role.Repairer, "001", "V1", 2, ["C1"], "base", "manifest", "prompt", "policy", "result",
-            [], "context", new(60, 10, 10000), [], DateTimeOffset.UtcNow);
-        store.Artifact("001", "old", "envelope", Json.Encode(env));
-        store.Artifact("001", "old", "result", Json.Encode(Repair with { Summary = "password=private-value" }));
-        store.Artifact("002", "foreign", "envelope", Json.Encode(env with { ExecutionId = "foreign", SpecId = "002" }));
+        store.Event("old", "NodeEntered", new { node = "implement" }, "001");
+        store.Event("old", "AgentInvoked", new { node = "implement", role = "Implementer", model = "m", agentId = "old-agent" }, "001");
+        store.Artifact("001", "old-agent", "result", Json.Encode(Repair with { Summary = "password=private-value" }));
         store.Event("old", "ToolIntent", new { callId = "call", name = "files.write", target = "docs.md" }, "001");
         store.Event("old", "ToolFailed", new { callId = "call", name = "files.write", error = "Fora das raízes; password=private-value", elapsedMs = 50 }, "001");
+        store.Event("foreign", "NodeEntered", new { node = "implement" }, "002");
         store.Event("foreign", "ToolFailed", new { error = "Outra spec" }, "002");
         var broker = new ToolBroker(m, m.Specs[0], Role.Analyst, store, "current");
         using var history = JsonDocument.Parse(await broker.CallAsync("runs.history", "{\"limit\":1}", default));
         Assert.Equal(1, history.RootElement.GetProperty("total").GetInt32());
-        Assert.Single(history.RootElement.GetProperty("invocations").EnumerateArray());
+        Assert.Single(history.RootElement.GetProperty("runs").EnumerateArray());
         Assert.DoesNotContain("Outra spec", history.RootElement.ToString());
         Assert.DoesNotContain("private-value", history.RootElement.ToString());
         using var detail = JsonDocument.Parse(await broker.CallAsync("runs.inspect", "{\"executionId\":\"old\"}", default));
@@ -145,7 +52,7 @@ public class AnalystAndCommitTests
         await Assert.ThrowsAsync<InvalidDataException>(() => implementer.CallAsync("runs.history", "{}", default));
         var description = await broker.CallAsync("orchestrator.describe", "{}", default);
         Assert.Contains("protectedFiles", description);
-        Assert.Contains("analystTunedAfter", description);
+        Assert.Contains(DefaultGraph.Id, description);
     }
 
     [Fact]
@@ -167,8 +74,8 @@ public class AnalystAndCommitTests
             return Pass;
         });
         var verifier = new CountingVerifier(() => { verified++; return 0; });
-        var state = await new Engine(runner, verifier).RunAsync(f.Manifest with { AutoCommit = true }, "001", "V1", default);
-        Assert.Equal(Phase.Done, state.Phase);
+        var result = await RunAsync(Applied(f.Manifest with { AutoCommit = true }), runner, verifier);
+        Assert.Equal("done", result!.TerminalNode);
         Assert.Equal(2, verified);
         Assert.Equal(staged, await GitAsync(f.Root, "diff", "--cached", "--binary"));
         Assert.Equal("src/new.cs", (await GitAsync(f.Root, "show", "--format=", "--name-only", "HEAD")).Trim());
@@ -189,7 +96,7 @@ public class AnalystAndCommitTests
         await GitAsync(f.Root, ["add", "--", .. files]);
         await GitAsync(f.Root, "commit", "-m", "Documentation baseline");
         var spec = f.Manifest.Specs[0] with { WritableRoots = global ? null : files };
-        var m = f.Manifest with { AutoCommit = true, Specs = [spec], WritableRoots = global ? ["src", .. files] : ["src"] };
+        var m = Applied(f.Manifest with { AutoCommit = true, Specs = [spec], WritableRoots = global ? ["src", .. files] : ["src"] });
         var runner = new FakeRunner(async (r, tools) =>
         {
             if (r.Role == Role.Implementer)
@@ -197,8 +104,7 @@ public class AnalystAndCommitTests
                     await tools.CallAsync("files.write", Json.Encode(new { path = file, content = "updated" }), default);
             return Pass;
         });
-        var state = await new Engine(runner, new FakeVerifier()).RunAsync(m, "001", "V1", default);
-        Assert.Equal(Phase.Done, state.Phase);
+        Assert.Equal("done", (await RunAsync(m, runner))!.TerminalNode);
         var receipt = Assert.Single(new Store(f.Root).Read<CommitReceipt[]>("001", CompletionCommit.ReceiptsFile)!);
         Assert.Equal(files.Order(StringComparer.Ordinal), receipt.Paths.Order(StringComparer.Ordinal));
         foreach (var file in files)
@@ -219,9 +125,9 @@ public class AnalystAndCommitTests
                 await tools.CallAsync("files.write", "{\"path\":\"src/new.cs\",\"content\":\"changed\"}", default);
             return Pass;
         });
-        var state = await new Engine(runner, new FakeVerifier(fail)).RunAsync(
-            f.Manifest with { AutoCommit = enabled, MaxAttempts = 1, MaxAnalystRuns = 0 }, "001", "V1", default);
-        Assert.Equal(fail ? Phase.Blocked : Phase.Done, state.Phase);
+        var m = Applied(f.Manifest with { AutoCommit = enabled }, maxVisits: 2);
+        if (fail) await Assert.ThrowsAsync<InvalidOperationException>(() => RunAsync(m, runner, new FakeVerifier(true)));
+        else Assert.Equal("done", (await RunAsync(m, runner))!.TerminalNode);
         Assert.Equal(head, await GitAsync(f.Root, "rev-parse", "HEAD"));
         Assert.Empty(new Store(f.Root).Read<CommitReceipt[]>("001", CompletionCommit.ReceiptsFile) ?? []);
     }
@@ -239,11 +145,11 @@ public class AnalystAndCommitTests
                 await tools.CallAsync("files.write", "{\"path\":\"src/base.cs\",\"content\":\"integrated change\"}", default);
             return Pass;
         });
-        var state = await new Engine(runner, new FakeVerifier()).RunAsync(f.Manifest with { AutoCommit = true }, "001", "V1", default);
-        Assert.Equal(Phase.Blocked, state.Phase);
-        Assert.Contains("já continha alterações", state.Message);
+        var m = Applied(f.Manifest with { AutoCommit = true });
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => RunAsync(m, runner));
+        Assert.Contains("src", error.Message);
         Assert.Equal(head, await GitAsync(f.Root, "rev-parse", "HEAD"));
-        Assert.False(File.Exists(Path.Combine(new Store(f.Root).SpecDir("001"), "done.json")));
+        Assert.False(GraphSequence.IsDone(m, m.Specs[0]));
     }
 
     [Fact]
@@ -258,10 +164,10 @@ public class AnalystAndCommitTests
                 await tools.CallAsync("files.write", "{\"path\":\"src/new.cs\",\"content\":\"owned\"}", default);
             return r.Role == Role.Reviewer ? Repair : Pass;
         });
-        var state = await new Engine(runner, new FakeVerifier()).RunAsync(
-            f.Manifest with { AutoCommit = true, MaxAttempts = 1, MaxAnalystRuns = 0 }, "001", "V1", default);
-        Assert.Equal(Phase.Blocked, state.Phase);
+        var m = Applied(f.Manifest with { AutoCommit = true }, maxVisits: 2);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => RunAsync(m, runner));
         Assert.Equal(head, await GitAsync(f.Root, "rev-parse", "HEAD"));
+        Assert.False(GraphSequence.IsDone(m, m.Specs[0]));
     }
 
     [Fact]
@@ -279,14 +185,13 @@ public class AnalystAndCommitTests
     }
 
     [Fact]
-    public void AnalystAndCommitSettingsAreOperationalAndDoNotInvalidateCompletionProofs()
+    public async Task AutoCommitIsOperationalAndDoesNotInvalidateCompletionProofs()
     {
         using var f = new Fixture();
-        var m = f.Manifest;
-        Assert.Equal(Engine.ContractHash(m, m.Specs[0]),
-            Engine.ContractHash(m with { MaxAttempts = 0, MaxAnalystRuns = 7, AnalystTunedAfter = 2, AutoCommit = true }, m.Specs[0]));
-        Assert.Throws<InvalidDataException>(() => Engine.Validate(m with { AnalystTunedAfter = -1 }));
-        Assert.Throws<InvalidDataException>(() => Engine.Validate(m with { MaxAnalystRuns = 11 }));
+        var m = Applied(f.Manifest);
+        Assert.Equal("done", (await RunAsync(m, new FakeRunner((_, _) => Task.FromResult(Pass))))!.TerminalNode);
+        Assert.Equal(Engine.ContractHash(m, m.Specs[0]), Engine.ContractHash(m with { AutoCommit = true }, m.Specs[0]));
+        Assert.True(GraphSequence.IsDone(m with { AutoCommit = true }, m.Specs[0]));
     }
 
     [Fact]

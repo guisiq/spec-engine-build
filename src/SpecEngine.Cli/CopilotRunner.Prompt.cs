@@ -9,7 +9,7 @@ public sealed partial class CopilotRunner
  private static Dictionary<string,string> Hint(Manifest manifest,AgentRequest request){var criteria=string.Join(", ",request.Spec.Criteria.Select(c=>c.Id));return new(){["criteria"]=criteria,["submitHint"]=Render(manifest,"submitHint",request,new(){["criteria"]=criteria})};}
  private string Prompt(AgentRequest request,bool webEnabled,Dictionary<string,McpServerConfig>? mcp)
  {
-  var planning=manifest.Execution?.Mode==ExecutionMode.Graph&&(request.Role is Role.Architect or Role.Analyst);
+  var planning=request.Role is Role.Architect or Role.Analyst;
   var schema=Json.Encode(new AgentSubmission(Verdict.Pass,"Resumo em português",planning?[]:request.Spec.Criteria.Select(c=>c.Id).ToArray(),[],manifest.HandoffHeadings is{Length:>0}headings?string.Join("\n\n",headings)+"\n":"Resumo da implementação e das evidências.",[new(MemoryKind.Decision,"Decisão ativa com fonte verificável",[new("caminho/relativo.cs","SHA256-HEX-do-files.read")])],new("Motivo de parada","Próxima ação concreta",["Hipótese descartada e por quê"])));
   var web=webEnabled?Render(manifest,"web.enabled",request,new(){["mcp"]=mcp is null?"":" e servidores MCP ("+string.Join(", ",mcp.Keys)+")",["mcpServers"]=mcp is null?"":string.Join(", ",mcp.Keys)}):Render(manifest,"web.disabled",request,[]);
   var values=Hint(manifest,request);
@@ -18,7 +18,6 @@ public sealed partial class CopilotRunner
   values["schema"]=schema;
   values["passRule"]=Render(manifest,planning?"passRule.planning":"passRule",request,[]);
   values["web"]=web;
-  values["envelope"]=request.Envelope is null?"":"\nENVELOPE\n"+Json.Encode(request.Envelope);
   values["context"]=request.Context;
   return Render(manifest,"agent",request,values);
  }

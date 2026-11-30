@@ -48,6 +48,27 @@ public class ComponentTests
         Assert.Empty(catalog.ActiveDecisions("001"));
     }
 
+    [Fact] public void DeclaredAppendOnlySourceKeepsLineSnapshotButRejectsEditsAndArbitraryPrefixes()
+    {
+        using var f = new Fixture(); var store = new Store(f.Root);
+        var m = f.Manifest with { AppendOnlySources = ["events.jsonl"] };
+        var path = Path.Combine(f.Root, "events.jsonl");
+        var line = "{\"value\":\"" + new string('x', 8192) + "ação\"}";
+        File.WriteAllText(path, line); var partial = Identity.FileHash(path);
+        File.AppendAllText(path, "\r\n"); var cited = Identity.FileHash(path);
+        File.AppendAllText(path, "{}\r\n"); var current = Identity.FileHash(path);
+        MemoryProposal Fact(string hash) => new(MemoryKind.Fact, hash, [new("events.jsonl", hash)]);
+        var catalog = new MemoryCatalog(store, m);
+        var invalid = Assert.Single(catalog.Propose("001", Role.Analyst, "run", [Fact(partial)]));
+        Assert.Equal(MemoryStatus.Invalid, invalid.Status); Assert.Contains("atual=" + current, invalid.StatusReason);
+        Assert.Equal(MemoryStatus.Invalid, Assert.Single(new MemoryCatalog(f.Root).Propose("001", Role.Analyst, "run", [Fact(cited)])).Status);
+        Assert.Equal(MemoryStatus.Proposed, Assert.Single(catalog.Propose("001", Role.Analyst, "run", [Fact(cited)])).Status);
+        File.AppendAllText(path, "{}\n"); var reopened = new MemoryCatalog(store, m);
+        Assert.Equal(1, reopened.PromoteOnCompletion("001", "done")); Assert.Single(reopened.Search("001", ""));
+        File.WriteAllText(path, line.Replace("ação", "nova") + "\r\n{}\r\n{}\n");
+        Assert.Empty(reopened.Search("001", ""));
+    }
+
     [Fact] public void LessonsRequireConditionActionAndExternalEvaluation()
     {
         using var f = new Fixture(); var catalog = new MemoryCatalog(f.Root);
@@ -59,67 +80,35 @@ public class ComponentTests
         Assert.Equal(MemoryStatus.Verified, catalog.PromoteLesson(lesson.Id, "eval.json").Status);
     }
 
-    [Fact] public void ContextKeepsMandatorySectionsAndFillsOptionalMemoriesWithinBudget()
+    [Fact] public async Task GraphRecordsLedgerAndPromotesMemoriesOnlyWhenDone()
     {
-        using var f = new Fixture(); var catalog = new MemoryCatalog(f.Root);
-        var fact = catalog.Propose("001", Role.Implementer, "e", [new(MemoryKind.Fact, "Works criterion fact " + new string('x', 200), [new("spec.md", SpecHash(f))])])[0];
-        catalog.PromoteOnCompletion("001", "r");
-        var input = new ContextInputs(Role.Implementer, 1, [], null, [], [], catalog);
-        var wide = ContextAssembler.Package(f.Manifest, f.Manifest.Specs[0], new Store(f.Root), input);
-        Assert.Contains(fact.Id, wide.MemoryIds); Assert.Contains("PRÓXIMA AÇÃO", wide.Text);
-        var tight = ContextAssembler.Package(f.Manifest with { ContextChars = wide.MandatoryChars + 10 }, f.Manifest.Specs[0], new Store(f.Root), input);
-        Assert.DoesNotContain(fact.Id, tight.MemoryIds); Assert.Equal(0, tight.OptionalChars); Assert.True(tight.Text.Length <= wide.MandatoryChars + 10);
-    }
-
-    [Fact] public async Task EngineRecordsProgressLedgerAndPromotesMemoriesOnDone()
-    {
-        using var f = new Fixture(); var calls = 0;
+        using var f = new Fixture(); var calls = 0; var m = DefaultGraph.Apply(f.Manifest); Engine.Validate(m);
         var runner = new FakeRunner((r, _) =>
         {
             calls++;
-            if (calls == 1) return Task.FromResult(new AgentResult(Verdict.Repair, "falta", ["C1"], [new("x1", "C1", "Missing case 1", "e")], Handoff,
-                Progress: new("Parei no caso 1", "Cobrir caso 1", ["Hipótese A descartada"])));
+            if (calls == 1) return Task.FromResult(new AgentResult(Verdict.Repair, "falta", ["C1"], [new("x1", "C1", "Missing case 1", "e")], Handoff));
             return Task.FromResult(new AgentResult(Verdict.Pass, "ok", ["C1"], [], Handoff,
-                r.Role == Role.Repairer ? [new(MemoryKind.Fact, "Criterion covered by check", [new("spec.md", SpecHash(f))])] : null));
+                r.Role == Role.Reviewer ? null : [new(MemoryKind.Fact, "Criterion covered by check", [new("spec.md", SpecHash(f))])]));
         });
-        var state = await new Engine(runner, new FakeVerifier()).RunAsync(f.Manifest, "001", "V1", default);
-        Assert.Equal(Phase.Done, state.Phase); Assert.Equal(2, state.Attempts);
+        var result = await GraphSequence.RunAsync(m, m.Specs[0], new GraphExecutor(runner, new FakeVerifier()), default);
+        Assert.Equal("done", result!.TerminalNode);
         var store = new Store(f.Root);
-        var progress = store.Lines<ProgressRecord>("001", "progress.jsonl");
-        Assert.Equal(2, progress.Length); Assert.Equal("Cobrir caso 1", progress[0].NextAction); Assert.Contains("Hipótese A descartada", progress[0].DiscardedHypotheses);
-        Assert.All(new TaskLedger(store, f.Manifest.Specs[0]).Entries, e => Assert.Equal(FindingStatus.Resolved, e.Status));
+        var entry = Assert.Single(new TaskLedger(store, m.Specs[0]).Entries);
+        Assert.Equal(FindingStatus.Resolved, entry.Status); Assert.Equal("Missing case 1", entry.Description);
         Assert.Contains(new MemoryCatalog(store, f.Root).Records, r => r.Status == MemoryStatus.Verified && r.Statement == "Criterion covered by check");
-        Assert.Contains(store.Journal(), e => e.Kind == "Progress" && e.SpecId == "001");
     }
 
-    [Fact] public async Task InterruptedRunIsReconciledWithoutReplayingEffects()
+    [Fact] public async Task GraphKeepsFindingsOpenAndMemoriesProposedWhenNotDone()
     {
-        using var f = new Fixture(); var store = new Store(f.Root); var contexts = new List<string>();
-        store.Write("001", "state.json", new RunState("001", Phase.Implementing, 0, null, null, [], "", DateTimeOffset.UtcNow));
-        store.Event("old", "ToolIntent", new { callId = "c1", name = "files.write", target = "src/a.cs" }, "001");
-        store.Event("old", "ToolIntent", new { callId = "c2", name = "files.read", target = (string?)null }, "001");
-        store.Event("old", "ToolCompleted", new { callId = "c2", name = "files.read" }, "001");
-        File.AppendAllText(Path.Combine(store.Root, "journal.jsonl"), "{\"torn\":");
-        var runner = new FakeRunner((r, _) => { contexts.Add(r.Context); return Task.FromResult(new AgentResult(Verdict.Pass, "ok", ["C1"], [], Handoff)); });
-        var state = await new Engine(runner, new FakeVerifier()).RunAsync(f.Manifest, "001", "V1", default);
-        Assert.Equal(Phase.Done, state.Phase);
-        var recovery = store.Read<RecoveryReport>("001", "recovery.json")!;
-        Assert.Equal(Phase.Implementing, recovery.InterruptedPhase);
-        var op = Assert.Single(recovery.Operations); Assert.Equal("c1", op.CallId); Assert.Equal("absent", op.CurrentHash);
-        Assert.Contains("OPERAÇÕES NÃO CONFIRMADAS", contexts[0]); Assert.DoesNotContain("OPERAÇÕES NÃO CONFIRMADAS", contexts[1]);
-        Assert.Contains(store.Journal(), e => e.Kind == "Recovered");
-        Assert.DoesNotContain("torn", File.ReadAllText(Path.Combine(store.Root, "journal.jsonl")));
-    }
-
-    [Fact] public async Task EnvelopeIdentifiesEveryInvocation()
-    {
-        using var f = new Fixture(); var envelopes = new List<ExecutionEnvelope>();
-        var runner = new FakeRunner((r, _) => { envelopes.Add(r.Envelope!); return Task.FromResult(new AgentResult(Verdict.Pass, "ok", ["C1"], [], Handoff)); });
-        await new Engine(runner, new FakeVerifier()).RunAsync(f.Manifest, "001", "V1", default);
-        Assert.Equal(2, envelopes.Count);
-        Assert.DoesNotContain("files.write", envelopes[1].Tools); Assert.Contains("files.write", envelopes[0].Tools);
-        Assert.All(envelopes, e => { Assert.Equal(ContextAssembler.PromptVersion, e.PromptVersion); Assert.Equal(64, e.ContextHash.Length); });
-        Assert.True(File.Exists(Path.Combine(f.Root, ".spec-engine", "specs", "001", "runs", envelopes[0].ExecutionId, "envelope.json")));
+        using var f = new Fixture(); var m = DefaultGraph.Apply(f.Manifest); Engine.Validate(m);
+        m = m with { Graphs = [m.Graphs![0] with { MaxVisits = 2 }] };
+        var runner = new FakeRunner((r, _) => Task.FromResult(r.Role == Role.Reviewer
+            ? new AgentResult(Verdict.Repair, "falta", ["C1"], [new("r1", "C1", "Reviewer finding", "e")], Handoff)
+            : new AgentResult(Verdict.Pass, "ok", ["C1"], [], Handoff, [new(MemoryKind.Fact, "Not yet verified", [new("spec.md", SpecHash(f))])])));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => GraphSequence.RunAsync(m, m.Specs[0], new GraphExecutor(runner, new FakeVerifier()), default));
+        var store = new Store(f.Root);
+        Assert.Equal("Reviewer finding", Assert.Single(new TaskLedger(store, m.Specs[0]).Open).Description);
+        Assert.DoesNotContain(new MemoryCatalog(store, f.Root).Records, r => r.Status == MemoryStatus.Verified);
     }
 
     [Fact] public void TornFinalJsonlLineIsIgnoredButInnerCorruptionFails()

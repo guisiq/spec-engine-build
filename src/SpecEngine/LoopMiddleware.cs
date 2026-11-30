@@ -14,6 +14,20 @@ public sealed class LoopContext
  public RoleDefinition? Role { get; set; }
  public string Prompt { get; set; } = string.Empty;
  public AgentResult? AgentResult { get; set; }
+ internal MemoryCatalog? Catalog { get; init; }
+ private MemoryProposal[]? checkedProposals;
+ private CheckedMemory[] checkedMemories = [];
+ internal CheckedMemory[] CheckMemories(MemoryProposal[]? proposals, string[]? hashIgnore)
+ {
+  if (proposals is null || proposals.Length == 0) return [];
+  if (!ReferenceEquals(proposals, checkedProposals))
+  {
+   checkedMemories = (Catalog ?? new MemoryCatalog(Store, Manifest)).Check(Spec.Id, Role?.Id ?? Node.Id, RunId, proposals, Workspace, new(hashIgnore, Manifest.AppendOnlySources), Graph.Id);
+   checkedProposals = proposals;
+  }
+  return checkedMemories;
+ }
+ public Finding[] AuthorCorrections { get; set; } = [];
  public CommandResult[]? GateResults { get; set; }
  public LoopOutcome Outcome { get; set; } = LoopOutcome.Active;
 }
@@ -29,17 +43,8 @@ public sealed class LoopMiddlewarePipeline
 {
  readonly ILoopMiddleware[] items;
  public LoopMiddlewarePipeline(IEnumerable<ILoopMiddleware> items)=>this.items=items.ToArray();
- public static LoopMiddlewarePipeline From(Manifest manifest,GraphDefinition? graph=null)
- {
-  var configured=graph?.Middleware??manifest.Middleware;
-  var definitions=configured?.Where(m=>m.Enabled).ToArray()??[new("credit-floor"),new("minimal-prompt"),new("tool-compaction"),new("invariant-verifier"),new("cooperative-deadline"),new("clean-worktree")];
-  var ignored=graph?.HashIgnore??manifest.HashIgnore;
-  IEnumerable<ILoopMiddleware> middlewares=definitions.Select(m=>m.Name switch
-  {
-   "credit-floor"=>(ILoopMiddleware)new CreditFloorGuardMiddleware(m),"minimal-prompt"=>new MinimalPromptAssemblerMiddleware(m),"tool-compaction"=>new ToolOutputCompactionMiddleware(m),"invariant-verifier"=>new InvariantVerifierMiddleware(m,ignored),"cooperative-deadline"=>new CooperativeDeadlineMiddleware(m),"clean-worktree"=>new CleanWorktreePreCommitMiddleware(m),_=>throw new InvalidDataException("middleware desconhecido: "+m.Name)
-  });
-  return new(middlewares.Prepend(new RoleToolAllowlistMiddleware()));
- }
+ internal bool ValidatesAgentResult => items.Any(item => item is InvariantVerifierMiddleware);
+ public static LoopMiddlewarePipeline From(Manifest manifest,GraphDefinition? graph=null)=>new(LoopMiddlewareRegistry.Build(manifest,graph));
  public async Task BeforeAsync(LoopContext c,CancellationToken ct){foreach(var m in items){await m.OnBeforeNodeAsync(c,ct);if(c.Outcome!=LoopOutcome.Active)break;}Journal(c,"MiddlewareBefore");}
  public async Task AfterAsync(LoopContext c,CancellationToken ct){foreach(var m in items.Reverse())await m.OnAfterNodeAsync(c,ct);Journal(c,"MiddlewareAfter");}
  public async Task BeforeCommitAsync(LoopContext c,CancellationToken ct){foreach(var m in items)await m.OnBeforeCommitAsync(c,ct);Journal(c,"MiddlewareBeforeCommit");}

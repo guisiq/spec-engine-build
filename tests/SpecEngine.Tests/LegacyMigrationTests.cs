@@ -7,38 +7,6 @@ namespace SpecEngine.Tests;
 public sealed class LegacyMigrationTests
 {
     [Fact]
-    public void AdapterProjectsAllFiveRolesAndPreservesContractHash()
-    {
-        using var fixture = new Fixture();
-        var legacy = fixture.Manifest with { Roles = [new(Role.Implementer, "legacy-model"), new(Role.Reviewer, "review-model")] };
-        var before = Engine.ContractHash(legacy, legacy.Specs[0]);
-
-        var migrated = LegacyManifestAdapter.Adapt(legacy);
-
-        Assert.True(LegacyManifestAdapter.IsLegacy(legacy));
-        Assert.False(LegacyManifestAdapter.IsLegacy(migrated));
-        Assert.Equal(before, Engine.ContractHash(migrated, migrated.Specs[0]));
-        var roles = GraphValidator.Roles(migrated, DefaultGraph.RoleSetId);
-        Assert.Equal(["Analyst", "Architect", "Implementer", "Repairer", "Reviewer"], roles.Keys.Order().ToArray());
-        Assert.Equal("legacy-model", roles["Repairer"].Model);
-        Assert.Equal("review-model", roles["Reviewer"].Model);
-        Assert.Equal(["implement", "verify", "review", "final_verify", "done"], migrated.Graphs![0].Nodes.Select(node => node.Id));
-        Assert.NotEmpty(migrated.Middleware!);
-        Engine.Validate(migrated);
-    }
-
-    [Fact]
-    public void AdapterIsIdempotentAndRetainsV2Configuration()
-    {
-        using var fixture = new Fixture();
-        var v2 = DefaultGraph.ManifestWithDefaults(fixture.Manifest) with { Objectives = [new("objective", "goal", DefaultGraph.Id, ["001"])] };
-        var adapted = LegacyManifestAdapter.Adapt(v2);
-        Assert.Same(v2.RoleSets, adapted.RoleSets);
-        Assert.Same(v2.Graphs, adapted.Graphs);
-        Assert.Same(v2.Objectives, adapted.Objectives);
-    }
-
-    [Fact]
     public async Task MigrationCliRoutesAllCommandsAndValidatesBaseV2Template()
     {
         using var fixture = new Fixture();

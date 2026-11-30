@@ -40,7 +40,6 @@
       const match = filePath.match(/^\.spec-engine\/specs\/([^/]+)\/(state|split-proposal)\.json$/);
       if (match) {
         const state = parse(text) || {}; const id = match[1];
-        if (state.pendingSplit || state.splitProposal || String(state.phase).toLowerCase().includes("split")) pending.push({ label:`Split ${id}`, endpoint:"/api/control/split", body:{ action:"approve", specId:id } });
         if (/commit.*(blocked|pending)|blocked.*commit/i.test(`${state.phase} ${state.message} ${state.stopReason}`)) pending.push({ label:`Commit bloqueado ${id}`, endpoint:"/api/control/reconcile-writes", body:{ specId:id } });
       }
     }

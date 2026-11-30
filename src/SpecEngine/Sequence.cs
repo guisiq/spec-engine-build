@@ -22,8 +22,4 @@ public static class SpecSequence
         if (end < start) throw new InvalidOperationException("--to precede --from na sequência.");
         return ordered.GetRange(start, end - start + 1).ToArray();
     }
-
-    /// <summary>A spec already concluded with a completion proof is skipped; the engine revalidates it as a dependency.</summary>
-    public static bool IsDone(Store store, string specId) =>
-        store.Read<RunState>(specId, "state.json")?.Phase == Phase.Done && store.Read<Completion>(specId, "done.json") is not null;
 }

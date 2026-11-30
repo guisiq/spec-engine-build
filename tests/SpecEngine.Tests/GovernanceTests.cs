@@ -15,29 +15,39 @@ public class GovernanceTests
     private const string Handoff = "## Contracts implemented\nOk\n## Public API\nOk\n## Decisions\nOk\n## Tests and gates\nOk\n## Known limitations\nOk";
     private static AgentResult PassFor(AgentRequest r) => new(Verdict.Pass, "ok", r.Spec.Criteria.Select(c => c.Id).ToArray(), [], Handoff);
 
-    [Fact] public void RoleSettingsFallBackAndRepairIsPromoted()
+    private static Manifest Applied(Manifest manifest)
+    {
+        var applied = DefaultGraph.Apply(manifest);
+        Engine.Validate(applied);
+        return applied;
+    }
+
+    private static Task<GraphExecutionResult?> RunAsync(Manifest manifest, IAgentRunner runner, IVerifier? verifier = null, IAddendumRunner? addenda = null, string spec = "001") =>
+        GraphSequence.RunAsync(manifest, manifest.Specs.Single(s => s.Id == spec), new GraphExecutor(runner, verifier ?? new FakeVerifier()), default, addenda);
+
+    [Fact] public void RoleSettingsFallBackToTheirBaseRole()
     {
         using var f = new Fixture();
-        var m = f.Manifest with { Model = "base", Roles = [new(Role.Implementer, "impl", 10), new(Role.Architect, "arch")], RepairPromotionModel = "strong", RepairPromotionAfter = 1 };
+        var m = f.Manifest with { Model = "base", Roles = [new(Role.Implementer, "impl", 10, Escalation: [new(2, "strong")]), new(Role.Architect, "arch")] };
+        Engine.Validate(m);
         Assert.Equal("impl", RolePolicy.For(m, Role.Implementer, 1).Model);
-        Assert.Equal("impl", RolePolicy.For(m, Role.Repairer, 2).Model);
-        Assert.Equal(10, RolePolicy.For(m, Role.Repairer, 2).MaxAiCredits);
-        Assert.Equal("strong", RolePolicy.For(m, Role.Repairer, 3).Model);
+        Assert.Equal("impl", RolePolicy.For(m, Role.Repairer, 1).Model);
+        Assert.Equal(10, RolePolicy.For(m, Role.Repairer, 1).MaxAiCredits);
+        Assert.Equal("strong", RolePolicy.For(m, Role.Repairer, 2).Model);
         Assert.Equal("arch", RolePolicy.For(m, Role.Analyst, 1).Model);
         Assert.Equal("base", RolePolicy.For(m, Role.Reviewer, 1).Model);
         Assert.Throws<InvalidDataException>(() => Engine.Validate(m with { Roles = [new(Role.Reviewer, "a"), new(Role.Reviewer, "b")] }));
         Assert.Throws<InvalidDataException>(() => Engine.Validate(m with { CreditBudget = 0 }));
     }
 
-    [Fact] public async Task ModelEscalatesAfterPriorCallsOfTheRoleInTheSpec()
+    [Fact] public async Task ModelEscalatesAfterPriorVisitsOfTheNode()
     {
         using var f = new Fixture(); var seen = new List<(Role, string)>();
         var m = f.Manifest with
         {
-            MaxAttempts = 4, MaxAnalystRuns = 0,
             Roles = [new(Role.Implementer, "cheap", Escalation: [new(2, "mid"), new(3, "strong", 9)]), new(Role.Reviewer, "cheap-rev", Escalation: [new(1, "strong-rev")])],
         };
-        Engine.Validate(m);
+        m = Applied(m);
         Assert.Throws<InvalidDataException>(() => Engine.Validate(m with { Roles = [new(Role.Implementer, "a", Escalation: [new(2, "b"), new(2, "c")])] }));
         Assert.Throws<InvalidDataException>(() => Engine.Validate(m with { Roles = [new(Role.Implementer, "a", Escalation: [new(0, "b")])] }));
         var reviews = 0;
@@ -47,21 +57,20 @@ public class GovernanceTests
             var pass = PassFor(r);
             return Task.FromResult(r.Role == Role.Reviewer && ++reviews < 3 ? pass with { Verdict = Verdict.Repair, Findings = [new("F1", "C1", "falta teste", "x")] } : pass);
         });
-        var state = await new Engine(runner, new FakeVerifier()).RunAsync(m, "001", "V1", default);
-        Assert.Equal(Phase.Done, state.Phase);
+        Assert.Equal("done", (await RunAsync(m, runner))!.TerminalNode);
         Assert.Equal(new[]
         {
             (Role.Implementer, "cheap"), (Role.Reviewer, "cheap-rev"),
-            (Role.Repairer, "cheap"), (Role.Reviewer, "strong-rev"),
-            (Role.Repairer, "mid"), (Role.Reviewer, "strong-rev"),
+            (Role.Implementer, "cheap"), (Role.Reviewer, "strong-rev"),
+            (Role.Implementer, "mid"), (Role.Reviewer, "strong-rev"),
         }, seen);
-        Assert.Equal(9m, RolePolicy.For(m, Role.Repairer, 4, 3).MaxAiCredits);
-        Assert.Equal("strong", RolePolicy.For(m, Role.Repairer, 4, 3).Model);
+        Assert.Equal(9m, RolePolicy.For(m, Role.Implementer, 3).MaxAiCredits);
+        Assert.Equal("strong", RolePolicy.For(m, Role.Implementer, 3).Model);
     }
 
     [Fact] public async Task SpecProfileOverridesModelsAndBudgetsOnlyForListedSpecs()
     {
-        using var f = new Fixture(); var seen = new List<(Role, string, int)>();
+        using var f = new Fixture(); var seen = new List<(Role, string)>();
         var m = f.Manifest with
         {
             Roles = [new(Role.Implementer, "impl"), new(Role.Reviewer, "rev")], ContextChars = 48000,
@@ -69,6 +78,7 @@ public class GovernanceTests
         };
         Engine.Validate(m);
         var effective = SpecProfilePolicy.For(m, "001");
+        Assert.Equal(400000, effective.ContextChars);
         Assert.Equal("hydrafusion", RolePolicy.For(effective, Role.Repairer, 2).Model);
         Assert.Equal("rev", RolePolicy.For(effective, Role.Reviewer, 1).Model);
         Assert.Same(m, SpecProfilePolicy.For(m, "outra"));
@@ -78,9 +88,9 @@ public class GovernanceTests
         Assert.Throws<InvalidDataException>(() => Engine.Validate(m with { SpecProfiles = new() { ["a"] = new(["001"], ContextChars: 50000), ["b"] = new(["001"], MaxToolCalls: 5) } }));
         Assert.Throws<InvalidDataException>(() => Engine.Validate(m with { SpecProfiles = new() { ["x"] = new(["001"], [new(Role.Reviewer, " ")]) } }));
 
-        var runner = new FakeRunner((r, _) => { seen.Add((r.Role, r.Settings!.Model, r.Envelope!.Budget.ContextChars)); return Task.FromResult(PassFor(r)); });
-        Assert.Equal(Phase.Done, (await new Engine(runner, new FakeVerifier()).RunAsync(m, "001", "V1", default)).Phase);
-        Assert.Equal(new[] { (Role.Implementer, "hydrafusion", 400000), (Role.Reviewer, "rev", 400000) }, seen);
+        var runner = new FakeRunner((r, _) => { seen.Add((r.Role, r.Settings!.Model)); return Task.FromResult(PassFor(r)); });
+        Assert.Equal("done", (await RunAsync(Applied(m), runner))!.TerminalNode);
+        Assert.Equal(new[] { (Role.Implementer, "hydrafusion"), (Role.Reviewer, "rev") }, seen);
     }
 
     [Fact] public async Task SpecProfileCreditBudgetPreservesGlobalBudgetAndRecordedSpending()
@@ -112,60 +122,56 @@ public class GovernanceTests
             limits.Add(r.Settings!.MaxAiCredits);
             return Task.FromResult(PassFor(r) with { Usage = new(1m, "fake") });
         });
-        var state = await new Engine(runner, new FakeVerifier()).RunAsync(m, "001", "V1", default);
-        Assert.Equal(Phase.Done, state.Phase);
+        Assert.Equal("done", (await RunAsync(Applied(m), runner))!.TerminalNode);
         Assert.Equal(new decimal?[] { 468.05m, 467.05m }, limits);
-        Assert.Equal(433.95m, state.CreditsSpent);
+        Assert.Equal(433.95m, CreditLedger.Spent(store, "001"));
     }
 
     [Fact] public async Task ModelsAndMeasuredCreditsAreRecordedPerInvocation()
     {
         using var f = new Fixture(); var seen = new List<(Role, string, decimal?)>();
-        var m = f.Manifest with { Roles = [new(Role.Implementer, "impl", 5), new(Role.Reviewer, "rev", 3)], CreditBudget = 100 };
+        var m = Applied(f.Manifest with { Roles = [new(Role.Implementer, "impl", 5), new(Role.Reviewer, "rev", 3)], CreditBudget = 100 });
         var runner = new FakeRunner((r, _) => { seen.Add((r.Role, r.Settings!.Model, r.Settings.MaxAiCredits)); return Task.FromResult(PassFor(r) with { Usage = new(1.5m, "fake") }); });
-        var state = await new Engine(runner, new FakeVerifier()).RunAsync(m, "001", "V1", default);
-        Assert.Equal(Phase.Done, state.Phase);
+        Assert.Equal("done", (await RunAsync(m, runner))!.TerminalNode);
         Assert.Equal(new[] { (Role.Implementer, "impl", (decimal?)5m), (Role.Reviewer, "rev", (decimal?)3m) }, seen);
-        Assert.Equal(3.0m, state.CreditsSpent);
-        var records = new Store(f.Root).Lines<CreditRecord>("001", CreditLedger.File);
-        Assert.All(records, r => Assert.Equal(1.5m, r.Measured));
+        var store = new Store(f.Root);
+        Assert.Equal(3.0m, CreditLedger.Spent(store, "001"));
+        Assert.All(store.Lines<CreditRecord>("001", CreditLedger.File), r => Assert.Equal(1.5m, r.Measured));
     }
 
-    [Fact] public async Task CreditBudgetBlocksAndUnknownUsageIsChargedAtLimit()
+    [Fact] public async Task CreditFloorStopsTheLoopAndUnknownUsageIsChargedAtTheRoleLimit()
     {
         using var f = new Fixture(); var limits = new List<decimal?>();
-        var m = f.Manifest with { Roles = [new(Role.Implementer, "impl", 4)], CreditBudget = 6, MaxAttempts = 5, MaxAnalystRuns = 0 };
+        var m = Applied(f.Manifest with
+        {
+            Roles = [new(Role.Implementer, "impl", 4)], CreditBudget = 6,
+            Middleware = [new("invariant-verifier"), new("credit-floor", CreditFloor: 2)],
+        });
         var runner = new FakeRunner((r, _) => { limits.Add(r.Settings!.MaxAiCredits); return Task.FromResult(PassFor(r)); });
-        var state = await new Engine(runner, new FakeVerifier(true)).RunAsync(m, "001", "V1", default);
-        Assert.Equal(Phase.Blocked, state.Phase);
-        Assert.Contains("créditos", state.Message);
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => RunAsync(m, runner, new FakeVerifier(true)));
+        Assert.Contains("InsufficientCredits", error.Message);
         Assert.Equal(new decimal?[] { 4m, 2m }, limits);
-        Assert.Equal(6m, state.CreditsSpent);
-        Assert.All(new Store(f.Root).Lines<CreditRecord>("001", CreditLedger.File), r => Assert.Null(r.Measured));
+        var store = new Store(f.Root);
+        Assert.Equal(6m, CreditLedger.Spent(store, "001"));
+        Assert.All(store.Lines<CreditRecord>("001", CreditLedger.File), r => Assert.Null(r.Measured));
+        Assert.False(GraphSequence.IsDone(m, m.Specs[0]));
     }
 
-    [Fact] public async Task UnlimitedAttemptsStopOnlyOnCreditBudget()
+    [Fact] public async Task CreditsSpentByEarlierRunsReduceTheBudgetOfTheNextRun()
     {
         using var f = new Fixture(); var calls = 0;
-        Assert.Throws<InvalidDataException>(() => Engine.Validate(f.Manifest with { MaxAttempts = 0, CreditBudget = null }));
-        var m = f.Manifest with { Roles = [new(Role.Implementer, "impl", 1)], CreditBudget = 7, MaxAttempts = 0, MaxAnalystRuns = 0 };
-        Engine.Validate(m);
+        var m = Applied(f.Manifest with { CreditBudget = 100, Middleware = [new("invariant-verifier"), new("credit-floor", CreditFloor: 30)] });
+        CreditLedger.Charge(new Store(f.Root), "001", "anterior", new(Role.Implementer, "impl"), 90, new(75m, "fake"));
         var runner = new FakeRunner((r, _) => { calls++; return Task.FromResult(PassFor(r)); });
-        var log = new List<string>();
-        var state = await new Engine(runner, new FakeVerifier(true)) { Log = log.Add }.RunAsync(m, "001", "V1", default);
-        Assert.Contains(log, l => l.Contains("tentativa 1/∞") && l.Contains("Implementer iniciado"));
-        Assert.Contains(log, l => l.Contains("Gates (initial)"));
-        Assert.Contains(log, l => l.Contains("créditos 7/7") && l.Contains("Blocked"));
-        Assert.Equal(Phase.Blocked, state.Phase);
-        Assert.Contains("créditos", state.Message);
-        Assert.Equal(7, calls);
-        Assert.Equal(8, state.Attempts); // a tentativa interrompida pelo orçamento também é contada
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => RunAsync(m, runner));
+        Assert.Contains("InsufficientCredits", error.Message);
+        Assert.Equal(0, calls);
     }
 
-    [Fact] public async Task ReviewerAddendumRunsAtEveryVerificationAndFailureBecomesRepair()
+    [Fact] public async Task ReviewerAddendumFailureBlocksCompletionAndOnlyTheReviewerMayRegister()
     {
-        using var f = new Fixture(); var roles = new List<Role>(); var calls = 0;
-        var addenda = new FakeAddendumRunner(_ => ++calls == 1 ? 1 : 0);
+        using var f = new Fixture(); var roles = new List<Role>();
+        var addenda = new FakeAddendumRunner(_ => 1);
         var runner = new FakeRunner((r, _) =>
         {
             roles.Add(r.Role);
@@ -177,14 +183,20 @@ public class GovernanceTests
                 _ => result,
             });
         });
-        var state = await new Engine(runner, new FakeVerifier(), addenda: addenda).RunAsync(f.Manifest with { MaxAttempts = 3 }, "001", "V1", default);
-        Assert.Equal(Phase.Done, state.Phase);
-        Assert.Equal(new[] { Role.Implementer, Role.Reviewer, Role.Repairer, Role.Reviewer }, roles);
-        Assert.True(addenda.Calls.Count >= 3);
+        var m = Applied(f.Manifest);
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() => RunAsync(m, runner, addenda: addenda));
+        Assert.Contains("somente revisor", error.Message);
+        Assert.Empty(addenda.Calls);
+        runner = new FakeRunner((r, _) => Task.FromResult(r.Role == Role.Reviewer
+            ? PassFor(r) with { VerifyAddenda = [new("extra-check", "Cobre o critério C1 em profundidade.", "return 0;")] }
+            : PassFor(r)));
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() => RunAsync(m, runner, addenda: addenda));
+        Assert.Contains("extra-check", failure.Message);
         Assert.All(addenda.Calls, c => Assert.Equal(VerifyAddenda.Prefix + "extra-check", c));
-        var store = new Store(f.Root);
-        Assert.Equal(new[] { "extra-check" }, VerifyAddenda.List(store, "001").Select(a => a.Name));
-        Assert.Contains(new TaskLedger(store, f.Manifest.Specs[0]).Entries, e => e.Key.Contains("addendum-extra-check") || e.Description.Contains("extra-check"));
+        Assert.Equal(new[] { "extra-check" }, VerifyAddenda.List(new Store(f.Root), "001").Select(a => a.Name));
+        Assert.False(GraphSequence.IsDone(m, m.Specs[0]));
+        Assert.Equal("done", (await RunAsync(m, runner, addenda: new FakeAddendumRunner(_ => 0)))!.TerminalNode);
+        Assert.True(GraphSequence.IsDone(m, m.Specs[0]));
     }
 
     [Fact] public async Task TamperedAddendumFailsWithoutRunning()
@@ -196,41 +208,6 @@ public class GovernanceTests
         var runner = new FakeAddendumRunner(_ => 0);
         var results = await VerifyAddenda.RunAsync(store, f.Manifest, "001", runner, default);
         Assert.Equal(-2, Assert.Single(results).ExitCode); Assert.Empty(runner.Calls);
-    }
-
-    [Fact] public async Task AnalystSplitRequiresExplicitApprovalAndKeepsCompletedSpecs()
-    {
-        using var f = new Fixture();
-        Directory.CreateDirectory(Path.Combine(f.Root, "changes", "001"));
-        File.WriteAllText(Path.Combine(f.Root, "changes", "001", "spec.md"), "Parent spec");
-        var initial = f.Manifest with
-        {
-            Workspace = ".", MaxAttempts = 1,
-            Specs = [new("000", "V1", [], ["spec.md"], [new("C0", "Base", ["check"])]), new("001", "V1", ["000"], ["changes/001/spec.md"], [new("C1", "Works", ["check"])])],
-        };
-        var path = Path.Combine(f.Root, "manifest.json");
-        File.WriteAllText(path, Json.Encode(initial));
-        var passing = new FakeRunner((r, _) => Task.FromResult(PassFor(r)));
-        Assert.Equal(Phase.Done, (await new Engine(passing, new FakeVerifier()).RunAsync(Engine.Load(path), "000", "V1", default)).Phase);
-
-        var proposal = new SplitProposal("001", "Escopo grande demais para uma sessão.", ["3 gates falharam no mesmo achado"],
-            [new("001a-core", "Núcleo", "Tipos", ["tipos"], ["cli"], ["criar tipos"], ["tipos compilam"]),
-             new("001b-rest", "Resto", "Integração", ["integração"], [], ["integrar"], ["integração passa", "docs"])]);
-        var analyst = new FakeRunner((r, _) => Task.FromResult(r.Role == Role.Analyst ? PassFor(r) with { Split = proposal } : PassFor(r)));
-        var blocked = await new Engine(analyst, new FakeVerifier(true)).RunAsync(Engine.Load(path), "001", "V1", default);
-        Assert.Equal(Phase.Blocked, blocked.Phase); Assert.NotNull(blocked.PendingSplit); Assert.Contains("approve-split", blocked.Message);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => new Engine(passing, new FakeVerifier()).RunAsync(Engine.Load(path), "001", "V1", default));
-
-        Assert.Equal(new[] { "001a-core", "001b-rest" }, SplitPlanner.Apply(path, "001"));
-        var m = Engine.Load(path);
-        Assert.Equal(new[] { "000", "001a-core", "001b-rest", "001" }, m.Specs.Select(s => s.Id));
-        Assert.Equal("001", m.Specs[1].Parent);
-        Assert.Equal(new[] { "001b-rest-A1", "001b-rest-A2" }, m.Specs[2].Criteria.Select(c => c.Id));
-        Assert.True(File.Exists(Path.Combine(f.Root, "changes", "001a-core", "spec.md")));
-        Assert.Null(new Store(f.Root).Read<RunState>("001", "state.json")!.PendingSplit);
-        // 000 was completed before the manifest was rewritten; its proof must remain valid.
-        foreach (var id in new[] { "001a-core", "001b-rest", "001" })
-            Assert.Equal(Phase.Done, (await new Engine(passing, new FakeVerifier()).RunAsync(m, id, "V1", default)).Phase);
     }
 
     [Fact] public void SplitValidationRejectsNestedAndMalformedProposals()
@@ -252,18 +229,18 @@ public class GovernanceTests
         File.WriteAllText(Path.Combine(f.Root, "status", "000.done"), "{}");
         File.WriteAllText(Path.Combine(f.Root, "status", "000", "state.json"), "{\"spec\":\"000\",\"phase\":\"IMPLEMENTING\"}");
         File.WriteAllText(Path.Combine(f.Root, "handoffs", "000.md"), "Legacy handoff text");
-        var m = f.Manifest with
+        var m = Applied(f.Manifest with
         {
             Specs = [f.Manifest.Specs[0] with { Dependencies = ["000"] }],
             ExternalPrerequisites = [new("000", "status/000.done", "status/000/state.json", "handoffs/000.md")],
-            SnapshotExclude = ["status"],
-        };
+        });
         string? context = null;
         var runner = new FakeRunner((r, _) => { context ??= r.Context; return Task.FromResult(PassFor(r)); });
-        await Assert.ThrowsAsync<InvalidOperationException>(() => new Engine(runner, new FakeVerifier()).RunAsync(m, "001", "V1", default));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => RunAsync(m, runner));
+        Assert.Null(context);
         File.WriteAllText(Path.Combine(f.Root, "status", "000", "state.json"), "{\"spec\":\"000\",\"phase\":\"DONE\"}");
-        Assert.Equal(Phase.Done, (await new Engine(runner, new FakeVerifier()).RunAsync(m, "001", "V1", default)).Phase);
-        Assert.Contains("HANDOFF 000", context); Assert.Contains("Legacy handoff text", context);
+        Assert.Equal("done", (await RunAsync(m, runner))!.TerminalNode);
+        Assert.Contains("Legacy handoff text", context);
         Assert.Equal("{\"spec\":\"000\",\"phase\":\"DONE\"}", File.ReadAllText(Path.Combine(f.Root, "status", "000", "state.json")));
         Assert.Throws<InvalidDataException>(() => Engine.Validate(m with { ExternalPrerequisites = [new("001", "status/000.done", "status/000/state.json")] }));
     }

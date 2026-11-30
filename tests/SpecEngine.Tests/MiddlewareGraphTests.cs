@@ -7,7 +7,7 @@ public sealed class MiddlewareGraphTests
  static AgentResult Pass => new(Verdict.Pass,"ok",["C1"],[],"ok");
  [Fact] public async Task CreditFloorBlocksBeforeAgent() { using var f=new Fixture();var calls=0;var g=DefaultGraph.Definition("check") with {CreditBudget=29};var m=f.Manifest with {CreditBudget=29,RoleSets=[new("default",[Writer,Writer with {Id="Reviewer"}])],Graphs=[g]};var runner=new CustomGraphRunner((_,_)=>{calls++;return Task.FromResult(Pass);});var r=await new GraphExecutor(new FakeRunner((_,_)=>throw new Exception()),new FakeVerifier(),runner).ExecuteAsync(m,g.Id,m.Specs[0],default);Assert.Equal("InsufficientCredits",r.TerminalNode);Assert.Equal(0,calls); }
  [Fact] public async Task ExitThreePausesWithoutRepair() { using var f=new Fixture();var calls=0;var g=new GraphDefinition("p","r","a",["d"],[new("a",GraphNodeType.Agent,Role:"Implementer"),new("v",GraphNodeType.Gate,VerifyIds:["check"]),new("d",GraphNodeType.Decision)],[new("a","v",1,new(Verdict:Verdict.Pass)),new("a","a"),new("v","d",1,new(GateOk:true)),new("v","a")],MaxVisits:2);var m=f.Manifest with {RoleSets=[new("r",[Writer])],Graphs=[g]};var runner=new CustomGraphRunner((_,_)=>{calls++;return Task.FromResult(Pass);});var r=await new GraphExecutor(new FakeRunner((_,_)=>throw new Exception()),new PauseVerifier(),runner).ExecuteAsync(m,g.Id,m.Specs[0],default);Assert.Equal("PausedByDeadline",r.TerminalNode);Assert.Equal(1,calls); }
- [Fact] public void GatesAreStaged() { using var f=new Fixture();var m=f.Manifest with {Verification=[new("fast","dotnet",["--version"]),new("heavy","dotnet",["--info"],Stage:GateStage.Heavy)]};var g=DefaultGraph.ManifestWithDefaults(m).Graphs!.Single();Assert.Equal(["fast"],g.Nodes.Single(n=>n.Id=="fast_verify").VerifyIds!);Assert.Equal(["heavy"],g.Nodes.Single(n=>n.Id=="heavy_verify").VerifyIds!); }
+ [Fact] public void GatesAreStaged() { using var f=new Fixture();var m=f.Manifest with {Verification=[new("fast","dotnet",["--version"]),new("heavy","dotnet",["--info"],Stage:GateStage.Heavy)]};var g=DefaultGraph.Apply(m).Graphs!.Single();Assert.Equal(["fast"],g.Nodes.Single(n=>n.Id=="fast_verify").VerifyIds!);Assert.Equal(["heavy"],g.Nodes.Single(n=>n.Id=="heavy_verify").VerifyIds!); }
 
  [Fact] public async Task CustomAndLegacyRunnersReceiveOnlyMinimalPromptAndCompactedTools()
  {
@@ -21,13 +21,43 @@ public sealed class MiddlewareGraphTests
   AssertPrompt(customPrompt); AssertPrompt(legacyPrompt); Assert.Contains("compact",toolOutput ?? throw new InvalidOperationException("Saída da ferramenta não foi capturada."));
  }
 
- [Fact] public async Task InvariantViolationChangesTheAgentTransitionAndIsJournaled()
+ [Fact] public async Task AuthorReceivesWholeBatchThenDomainRepairStillTakesItsEdge()
  {
   using var f=new Fixture();var graph=new GraphDefinition("invariant","r","agent",["done","repair"],[new("agent",GraphNodeType.Agent,Role:"Implementer"),new("done",GraphNodeType.Decision),new("repair",GraphNodeType.Decision)],[new("agent","done",1,new(Verdict:Verdict.Pass)),new("agent","repair")]);
   var manifest=f.Manifest with {RoleSets=[new("r",[Writer])],Graphs=[graph],Middleware=[new("invariant-verifier")]};
-  var runner=new CustomGraphRunner((_,_)=>Task.FromResult(Pass with {CoveredCriteria=["unknown"]}));
+  var hash = Identity.FileHash(Path.Combine(f.Root, "spec.md")); var calls = 0;
+  var runner=new CustomGraphRunner((request,_)=>
+  {
+   calls++; Assert.Equal("agent", request.Node.Id);
+   if (calls == 1) return Task.FromResult(Pass with { Memories = [new(MemoryKind.Fact, "rejected", [new("spec.md", "not-computed"), new("missing.md","bad")], Supersedes: "M-absent")] });
+   Assert.Contains("citado=not-computed; atual=" + hash, request.Prompt); Assert.Contains("Fonte inexistente: missing.md", request.Prompt); Assert.Contains("Supersedes referencia memória inexistente: M-absent", request.Prompt);
+   return Task.FromResult(Pass with { Verdict = Verdict.Repair, Findings = [new("x", "C1", "defeito real", "check")] });
+  });
   var result=await new GraphExecutor(new FakeRunner((_,_)=>throw new Exception()),new FakeVerifier(),runner).ExecuteAsync(manifest,graph.Id,manifest.Specs[0],default);
-  Assert.Equal("repair",result.TerminalNode);Assert.Equal(Verdict.Repair,result.NodeResults[0].Verdict);Assert.Contains(new Store(f.Root).Journal(),e=>e.Kind=="InvariantRejected");
+  Assert.Equal(new[]{"agent","agent","repair"},result.VisitedNodes); var store = new Store(f.Root);
+  Assert.Equal(3,store.Journal().Count(e=>e.Kind=="InvariantRejected")); Assert.Empty(new MemoryCatalog(store, manifest).Records);
+  Assert.Equal("defeito real",Assert.Single(new TaskLedger(store, manifest.Specs[0]).Open).Description);
+ }
+
+ [Fact] public async Task CallLimitStopsInvalidTerminalHandoffAndResumeReturnsFeedbackToAuthor()
+ {
+  using var f = new Fixture(); var graph = AgentOnlyGraph() with { Nodes = [new("agent", GraphNodeType.Agent, Role: "Implementer", MaxCalls: 1)], HashIgnore = ["spec.md"] };
+  var manifest = f.Manifest with { RoleSets = [new("r", [Writer])], Graphs = [graph], Middleware = [new("invariant-verifier")] };
+  var calls = 0;
+  var runner = new CustomGraphRunner((request, _) =>
+  {
+   calls++;
+   if (calls == 1) return Task.FromResult(Pass with { Summary = "resumo original", Memories = [new(MemoryKind.Fact, "inválida", [new("../spec.md","ignorado"),new("missing/spec.md","ignorado")])] });
+   Assert.Contains("resumo original",request.Prompt); Assert.Contains("Fonte fora do contrato",request.Prompt); Assert.Contains("Fonte inexistente",request.Prompt);
+   return Task.FromResult(Pass with { Memories = [new(MemoryKind.Fact, "válida", [new("spec.md","ignorado")])] });
+  });
+  var executor = new GraphExecutor(new FakeRunner((_,_)=>throw new Exception()), new FakeVerifier(), runner);
+  var error = await Assert.ThrowsAsync<InvalidOperationException>(() => executor.ExecuteAsync(manifest, graph.Id, manifest.Specs[0], default));
+  Assert.Contains("maxCalls", error.Message); Assert.Equal(1, calls);
+  var result = await executor.ExecuteAsync(manifest, graph.Id, manifest.Specs[0], default); Assert.Equal("agent", result.TerminalNode); Assert.Equal(2, calls);
+  var store = new Store(f.Root); var catalog = new MemoryCatalog(store, manifest); Assert.Equal(1, catalog.PromoteOnCompletion(manifest.Specs[0].Id, "done"));
+  Assert.Single(new MemoryCatalog(store, manifest).Search(manifest.Specs[0].Id, "")); Assert.Empty(new TaskLedger(store, manifest.Specs[0]).Open);
+  File.Delete(Path.Combine(f.Root,"spec.md")); Assert.Empty(catalog.Search(manifest.Specs[0].Id,""));
  }
 
  [Theory]

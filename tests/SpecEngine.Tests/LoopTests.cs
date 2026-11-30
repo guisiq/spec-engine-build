@@ -49,7 +49,7 @@ public class LoopTests
 
         var passing = new FakeRunner((r, _) => Task.FromResult(new AgentResult(Verdict.Pass, "ok", r.Spec.Criteria.Select(c => c.Id).ToArray(), [], Handoff)));
         foreach (var spec in SpecSequence.Plan(m, "V1"))
-            Assert.Equal(Phase.Done, (await new Engine(passing, new FakeVerifier()).RunAsync(m, spec.Id, "V1", default)).Phase);
+            Assert.Equal("done", (await GraphSequence.RunAsync(m, spec, new GraphExecutor(passing, new FakeVerifier()), default))!.TerminalNode);
     }
 
     [Fact] public void ProposalProfilesAreValidatedAndAssignedToCreatedSpecs()
@@ -59,12 +59,9 @@ public class LoopTests
         File.WriteAllText(path, Json.Encode(m with { Workspace = ".", SpecProfiles = new()
         {
             ["grande"] = new(["001"], ContextChars: 300000),
-            ["autoridade"] = new([], AuthorityWrites: [m.AuthorityFiles[0]]),
         } }));
         Propose(f, Proposal(1) with { AnalysisProfile = "inexistente" });
         Assert.Contains("perfil desconhecido", Assert.Throws<InvalidDataException>(() => LoopPlanner.Advance(path)).Message);
-        Propose(f, Proposal(1) with { AnalysisProfile = "autoridade" });
-        Assert.Contains("arquivos de autoridade", Assert.Throws<InvalidDataException>(() => LoopPlanner.Advance(path)).Message);
 
         var p = Proposal(1);
         Propose(f, p with { Specs = [p.Specs[0] with { Profile = "grande" }], AnalysisProfile = "grande" });
@@ -86,7 +83,7 @@ public class LoopTests
         var manifest = original with
         {
             Workspace = ".", RoleSets = [roles], Graphs = [graph, analysisGraph],
-            Execution = new(ExecutionMode.Graph, graph.Id),
+            Execution = new(graph.Id),
             Middleware = [new("invariant-verifier")],
             SpecProfiles = new() { ["analysis"] = new([], Graph: analysisGraph.Id) },
         };

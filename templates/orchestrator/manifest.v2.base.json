@@ -10,7 +10,6 @@
   }],
   "verification": [{"id": "solution", "fileName": "dotnet", "arguments": ["--version"], "timeoutSeconds": 120, "required": true, "stage": "Fast"}],
   "writableRoots": ["lib", "analysis"],
-  "maxAttempts": 10,
   "contextChars": 164000,
   "agentTimeoutSeconds": 3600,
   "model": "mai-code-2",

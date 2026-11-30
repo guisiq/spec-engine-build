@@ -26,7 +26,7 @@ Os modelos configurados no `manifest.base.json` e no manifesto ativo seguem a di
 | **Implementer** / **Repairer** | `mai-code-2` | `afterCalls: 4` → `gemini-4-hydrogen`<br>`afterCalls: 8` → `gemini-4-neon` | `mai-code-2` foca em geração e reparo rápido de código/testes; se a spec exigir múltiplas tentativas, escala para modelos Gemini 4 de raciocínio mais pesado. (O `Repairer` herda o contador e os degraus do `Implementer`.) |
 | **Reviewer** | `mai-code-2-flash` | `afterCalls: 2` → `gemini-4-argon` | Revisão rápida inicial com `mai-code-2-flash` e auditoria detalhada com `gemini-4-argon` a partir da 3ª revisão da mesma spec. |
 | **Architect** | `gemini-4-carbon` | `afterCalls: 2` → `gemini-4-neon` | Desenho arquitetural e arbitragem estrutural com janela ampla. |
-| **Analyst** | `gemini-4-carbon` | `afterCalls: 2` → `gemini-4-neon` | Investigação de falhas repetidas (`analyzeEvery: 2`) e modo `analyst-tuned` nas análises avançadas. |
+| **Analyst** | `gemini-4-carbon` | `afterCalls: 2` → `gemini-4-neon` | Investigação de falhas repetidas (nó `analyst` do grafo) com dados reais de `runs.*`. |
 
 ### Perfis por Spec (`specProfiles`)
 
@@ -37,7 +37,7 @@ Os modelos configurados no `manifest.base.json` e no manifesto ativo seguem a di
    - Voltado a specs longas de implementação/execução experimental.
    - Usa `mai-code-2-flash` → `mai-code-2` → `gemini-4-hydrogen` na implementação, `mai-code-2-flash` → `gemini-4-argon` na revisão e `gemini-4-carbon` na análise.
 3. **`replanejamento`** (`contextChars: 480000`, `maxToolCalls: 800`, `creditBudget: 1900`):
-   - Voltado a revisões globais com permissão explícita em `authorityWrites`.
+   - Voltado a replanejamentos e revisões globais, com mais créditos e modelos de raciocínio. Arquivos de autoridade continuam somente leitura para agentes (`authorityWrites` não é suportado).
    - Usa `gemini-4-neon` em Implementer, Reviewer e Analyst.
 
 ---
@@ -45,24 +45,19 @@ Os modelos configurados no `manifest.base.json` e no manifesto ativo seguem a di
 ## 3. Ciclo de Vida de uma Spec no SpecEngine
 
 ```text
-Pending ──► Implementing (Implementer / Repairer)
-                 │
-                 ▼ (engine_submit: Pass)
-            Verifying (Gates iniciais + verifyAddenda)
-                 │
-                 ├─► Falha nos gates ──► Implementing (próxima tentativa; Analyst a cada analyzeEvery)
-                 │
-                 ▼ (Gates OK)
-            Reviewing (Reviewer independente)
-                 │
-                 ├─► Verdict: Repair ──► Implementing (findings entram no Ledger)
-                 │
-                 ▼ (Verdict: Pass)
-        FinalVerification (Reexecução dos gates + prova de ContentHash)
-                 │
-                 ▼ (AutoCommit das escritas registradas em owned-writes.json)
-               Done
+implement (Implementer) ──► verify (gates; fast_verify/heavy_verify se houver estágios)
+      ▲                         │
+      │  Falha do gate / Repair │ gates OK
+      └─────────────────────────┤
+                                ▼
+                       review (Reviewer independente, somente leitura)
+                                │ Pass
+                                ▼
+                  final_verify (reexecução dos gates) ──► done
+                                │ falha ──► implement
 ```
+
+Existe um único fluxo de execução, o **grafo**. Sem `roleSets`/`graphs`/`objectives`, o motor deriva o `default-flow` acima; um manifesto com grafos próprios (reparo, `gate_audit`, `analyst`, subgrafos, fan-out) usa a mesma máquina. O laço de reparo é limitado por `maxVisits`/`maxCalls`/`creditBudget` (regra 4). Achados de qualquer papel entram no **ledger** único da spec (`ledger.json`) e voltam ao próximo agente como "ACHADOS ABERTOS"; as escritas do motor são registradas em `owned-writes.json` e só elas entram no commit automático.
 
 ### Regras críticas de operação para evitar bloqueios
 
@@ -81,6 +76,7 @@ Pending ──► Implementing (Implementer / Repairer)
    - Regra ao elaborar o manifesto: para cada nó `Agent` do ciclo, use `maxCalls >= repair.maxCalls + 1`. Use também `graph.maxVisits` (ou `node.maxVisits`) maior ou igual ao maior desses valores, porque `maxVisits` limita as visitas **por nó**.
    - Exemplo coerente: `repair.maxCalls: 6`, `review.maxCalls: 7`, `analyst.maxCalls: 7` (se estiver no ciclo), `maxVisits: 7`. Confira também se `creditBudget` comporta o número de voltas permitido.
    - Nós fora do ciclo (por exemplo `architect` e `implement` na entrada) podem manter `maxCalls: 1`.
+   - `maxCalls`/`maxVisits` recomeçam a cada execução. Para um teto **persistente por papel e spec** (que sobrevive a retomadas e vale para qualquer papel de `roleSets`), use `execution.maxRoleRuns`, `specProfiles.*.maxRoleRuns` ou `--max-role-runs <papel>=<N>`; ao esgotar, falha com `Limite de execuções do papel '<papel>' esgotado` (README raiz, "Limites de execução").
 
 ---
 
@@ -91,7 +87,7 @@ Todo gate grava `research/<projeto>/runs/gate-events.jsonl` (uma linha JSON por 
 - `gate-start` (`pid`, `mode`, `args`) → para cada passo `step-start` (`kind`, `name`, `experiment?`, `key?`, `workload?`, `experimentKind?`, `timeoutSeconds?`, `command?`, `log?` relativo ao workspace, `source?` `cache|run`) → `step-progress` (`[PROGRESSO] d/t`, ≤ 1 a cada 5 s) / `step-heartbeat` (a cada 30 s, `lines`, `childPid`) → `step-end` (`status` `ok|falhou|cache|timeout|pausado`, `seconds`, `exitCode?`, `errors?`, `summary?`) → `gate-end` (`status` `ok|falhou|pausado`, `exitCode`, `seconds`).
 - Cache gera `step-start`/`step-end` com `cache`; todo caminho de falha ou pausa fecha passos e grava `gate-end`; erros ao registrar nunca alteram o exit code.
 - **Arquivos de saída padronizados:** cada execução cria `runs/gates/<gateRun>/` (mantidas as 60 mais recentes) com `gate.log` (cópia integral de stdout/stderr do gate; linhas de stderr prefixadas `[stderr] `), `<NNN>-<etapa>.log` por passo (cabeçalho `# id kind — nome`, `# início`, campos; rodapé `# fim … status= exit= segundos=`, `# resumo`, `# erro`) e `summary.json` (`gateRun`, `mode`, `status`, `exitCode`, `seconds`, `errors`, `steps[]` com `log`/`stepLog`/`status`/`summary`/`errors`). `gate-start` traz `logDir` e `log`; `step-start`/`step-end` trazem `stepLog`; `gate-end` traz `log` e `summary`. Caminhos relativos à raiz do repositório. Experimentos continuam com `runs/<exp>/<key>/stdout.log` (o passo aponta para ele em `log`). O relatório mostra esses logs em "Gates e experimentos" (botão "ver log do gate", clique numa etapa) e no modal do nó Gate dos passos, com "Expandir / ver tudo".
-- **Retomada:** ao entrar em cada nó, o executor grava `resume.json` no diretório de estado do grafo (`.spec-engine/graphs/<spec>/…` ou `.spec-engine/objectives/<objetivo>/<spec>/…`) com o nó, o estado de entrada (summary, handoff, findings, gateOk) e o último resultado de agente. Se a execução não chegar a um nó terminal (processo encerrado, `maxCalls`/`maxVisits` excedido, falha), a próxima execução do mesmo grafo recomeça nesse nó (evento `GraphResumed`) em vez de voltar ao nó de entrada; os contadores de chamadas recomeçam. O arquivo é removido ao chegar a um nó terminal, e uma spec alterada (critérios, inputs, dependências) descarta a retomada.
+- **Retomada:** ao entrar em cada nó, o executor grava `resume.json` no diretório de estado do grafo (`.spec-engine/graphs/<spec>/…` ou `.spec-engine/objectives/<objetivo>/<spec>/…`) com o nó, o estado de entrada (summary, handoff, gateOk) e o último resultado de agente. Os achados **não** ficam nesse estado: vivem só no ledger da spec. Se a execução não chegar a um nó terminal (processo encerrado, `maxCalls`/`maxVisits` excedido, falha), a próxima execução do mesmo grafo recomeça nesse nó (evento `GraphResumed`) em vez de voltar ao nó de entrada; os contadores de chamadas recomeçam. O arquivo é removido ao chegar a um nó terminal, e uma spec alterada (critérios, inputs, dependências) descarta a retomada.
 - Detalhes em `protocolo.base.md`; implementação de referência `GateEvents`/`GateStep` em `gates/research-experiments.cs`; verificação: `node spec-engine-build/report/check-gate-events.js research/<projeto>/runs/gate-events.jsonl`.
 
 ### Papel `GateAuditor` no fluxo
@@ -128,18 +124,19 @@ Disponível para `Implementer`, `Repairer`, `Reviewer` (e papéis com esse `base
 
 ### Passagem entre etapas (`ENTRADA DESTA ETAPA`)
 
-No modo Graph, o resultado de cada nó vira a primeira seção do prompt do próximo agente (evento `StepInputBuilt` no journal/traces com o texto). O executor guarda no estado do grafo (também persistido em `resume.json`):
+No grafo, o resultado de cada nó vira a primeira seção do prompt do próximo agente. O evento `StepInputBuilt` no **journal** registra só o hash e o tamanho da seção; o texto entregue fica no **trace** (evento `StepInput`), e o `NodeEntered` existe só no journal, com valores longos compactados. O executor guarda no estado do grafo (também persistido em `resume.json`):
 
-- do último agente, todo o resultado tipado do `engine_submit`:
-  - `summary`, `handoff`, `findings`, `agentNode`, `agentRole` e `agentVerdict`;
+- do último agente, o resultado tipado do `engine_submit`:
+  - `summary`, `handoff`, `agentNode`, `agentRole` e `agentVerdict`;
+  - `writerHandoff`: o handoff do último papel com `Write`, que é o usado na conclusão da spec (o revisor, somente leitura, não o substitui);
   - `coveredCriteria`, mostrado junto com os critérios da spec que ainda não foram cobertos;
   - de `progress`: `stopReason`, `nextAction` e `discardedHypotheses`;
   - `memories` (tipo, afirmação, fontes, condição e ação), `verifyAddenda` (nome, fonte e motivo) e `split` (justificativa e ids das subspecs);
   - campos ausentes no envio mais recente são removidos, para não repassar dados de um agente anterior;
-- achados levantados (`raisedFindings`/`raisedBy`): continuam visíveis depois que o Repairer envia `Pass` e só saem quando um papel sem `Write` (revisor) passa sem achados, para que o revisor seguinte confira cada id;
+- achados: **não** são guardados no estado. A seção "ACHADOS ABERTOS" é montada a partir do ledger da spec (`TaskLedger`, chave `F-<hash12>` derivada de critério + descrição normalizada), e continua visível até algum papel resolvê-los (o agente reenvia o id emitido para reaproveitar a entrada ou usa `alsoResolve`);
 - do gate: `gateFailures` (id, exit code, timeout e as últimas 40 linhas/3000 caracteres, redigidas, de cada comando com falha) e `gatePassed`; removidos quando o gate passa.
 
-A seção é montada pelos templates `stepInput` (placeholders `node`, `visit`, `from`, `gate`, `findings`, `raised`, `previous`, `task`) e `stepTask.<Papel>`, a tarefa do papel. Há padrões para `Implementer`, `Repairer` (reparo pontual por id de comando/achado, sem reimplementar a spec, Blocked para falha de ambiente/engine), `Reviewer` (conferir primeiro os achados anteriores por id e reutilizar ids) e `Analyst`. Papéis customizados usam `stepTask.<id>` do manifesto ou o fallback `stepTask`; não herdam a tarefa do `baseRole`.
+A seção é montada pelos templates `stepInput` (placeholders `node`, `visit`, `from`, `gate`, `findings`, `previous`, `task`) e `stepTask.<Papel>`, a tarefa do papel. Há padrões para `Implementer`, `Repairer` (reparo pontual por id de comando/achado, sem reimplementar a spec, Blocked para falha de ambiente/engine), `Reviewer` (conferir primeiro os achados anteriores por id e reutilizar ids) e `Analyst`. Papéis customizados usam `stepTask.<id>` do manifesto ou o fallback `stepTask`; não herdam a tarefa do `baseRole`. O prompt termina com o "CONTRATO DO HANDOFF" (limite de bytes e `handoffHeadings`); o middleware `invariant-verifier` só exige os títulos de papéis com `Write`.
 
 ### Templates de prompt no manifesto (`prompts`)
 
@@ -147,10 +144,10 @@ Todo texto que a engine envia aos agentes é um template com placeholders `{{nom
 
 | Chave | Uso | Placeholders próprios |
 | --- | --- | --- |
-| `agent` | prompt completo | `roleIntro`, `autoCommit`, `schema`, `passRule`, `web`, `envelope`, `context`, `criteria`, `submitHint` |
+| `agent` | prompt completo | `roleIntro`, `autoCommit`, `schema`, `passRule`, `web`, `context`, `criteria`, `submitHint` |
 | `roleIntro` / `customRoleIntro` | abertura do papel embutido / customizado | `rules` / `baseRole`, `instructions` |
 | `rules` (`rules.Reviewer`, `rules.Analyst`, `rules.Implementer`, `rules.Repairer`) | regras por papel (`Repairer` tem regras de reparo próprias) | — |
-| `stepInput`, `stepTask` (`stepTask.Implementer`, `stepTask.Repairer`, `stepTask.Reviewer`, `stepTask.Analyst`, `stepTask.<id customizado>`) | passagem entre etapas e tarefa da etapa | `stepInput`: `node`, `visit`, `from`, `gate`, `findings`, `raised`, `previous`, `task`; `stepTask`: `node`, `visit`, `from` |
+| `stepInput`, `stepTask` (`stepTask.Implementer`, `stepTask.Repairer`, `stepTask.Reviewer`, `stepTask.Analyst`, `stepTask.<id customizado>`) | passagem entre etapas e tarefa da etapa | `stepInput`: `node`, `visit`, `from`, `gate`, `findings`, `previous`, `task`; `stepTask`: `node`, `visit`, `from` |
 | `autoCommit`, `passRule`, `passRule.planning`, `web.enabled`, `web.disabled` | trechos do prompt | `web.enabled`: `mcp`, `mcpServers` |
 | `submitHint`, `reserve`, `recovery` | dica de envio, aviso de orçamento reservado, cobrança sem `engine_submit` | `criteria` (+ `submitHint` em `reserve`/`recovery`) |
 

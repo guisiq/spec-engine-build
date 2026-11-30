@@ -54,7 +54,7 @@ app.MapGet("/api/events", async (HttpContext context, IReportFiles files, Cancel
   await context.Response.Body.WriteAsync(Encoding.UTF8.GetBytes(frame), cancellationToken); await context.Response.Body.FlushAsync(cancellationToken); await Task.Delay(750, cancellationToken);
  }
 }).WithSummary("Streaming SSE de mudancas incrementais");
-foreach (var action in new[] { "run", "stop", "approve-loop", "split", "reconcile-writes", "authority-amendment", "harness-rollback" })
+foreach (var action in new[] { "run", "stop", "approve-loop", "reconcile-writes", "authority-amendment", "harness-rollback" })
  app.MapPost("/api/control/" + action, async (HttpContext context, CancellationToken cancellationToken) =>
  {
   if (controls is null) return Results.StatusCode(403); JsonElement body;
@@ -66,7 +66,7 @@ app.MapGet("/openapi/v1.json", () => TypedResults.Json(new
  openapi = "3.0.3", info = new { title = "SpecEngine local report", version = "2" }, paths = new Dictionary<string, object>
  {
   ["/api/snapshot"] = Operation("Read current report telemetry", "get"), ["/api/events"] = Operation("SSE telemetry snapshots", "get"),
-  ["/api/control/run"] = Operation("Allowlisted run control", "post"), ["/api/control/stop"] = Operation("Stop tracked PID", "post"), ["/api/control/approve-loop"] = Operation("Approve loop", "post"), ["/api/control/split"] = Operation("Approve or discard split", "post"), ["/api/control/reconcile-writes"] = Operation("Reconcile writes", "post"), ["/api/control/authority-amendment"] = Operation("Resolve authority amendment", "post"), ["/api/control/harness-rollback"] = Operation("Rollback harness", "post")
+  ["/api/control/run"] = Operation("Allowlisted run control", "post"), ["/api/control/stop"] = Operation("Stop tracked PID", "post"), ["/api/control/approve-loop"] = Operation("Approve loop", "post"), ["/api/control/reconcile-writes"] = Operation("Reconcile writes", "post"), ["/api/control/authority-amendment"] = Operation("Resolve authority amendment", "post"), ["/api/control/harness-rollback"] = Operation("Rollback harness", "post")
  }
 }));
 static object Operation(string summary, string method) => new Dictionary<string, object> { [method] = new { summary, responses = new Dictionary<string, object> { ["200"] = new { description = "Result" }, ["400"] = new { description = "Invalid request" }, ["403"] = new { description = "Missing token, control disabled or confirmation absent" } } } };

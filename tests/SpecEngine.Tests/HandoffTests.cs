@@ -84,7 +84,7 @@ public class HandoffTests
     public async Task CompletionUsesManifestContractAndImplementerHandoff(bool configured)
     {
         using var f = new Fixture();
-        var manifest = f.Manifest with { HandoffHeadings = configured ? ["## API pública"] : null };
+        var manifest = DefaultGraph.Apply(f.Manifest with { HandoffHeadings = configured ? ["## API pública"] : null }); Engine.Validate(manifest);
         var handoff = configured ? "## API pública\nImplementado." : "Implementado sem seções fixas.";
         var runner = new FakeRunner((r, _) =>
         {
@@ -93,21 +93,21 @@ public class HandoffTests
             return Task.FromResult(new AgentResult(Verdict.Pass, "ok", ["C1"], [],
                 r.Role == Role.Reviewer ? "O revisor não substitui o handoff." : handoff));
         });
-        var state = await new Engine(runner, new FakeVerifier()).RunAsync(manifest, "001", "V1", default);
-        Assert.Equal(Phase.Done, state.Phase);
-        Assert.Equal(handoff, File.ReadAllText(Path.Combine(f.Root, ".spec-engine", "specs", "001", "handoff.md")));
+        var result = await GraphSequence.RunAsync(manifest, manifest.Specs[0], new GraphExecutor(runner, new FakeVerifier()), default);
+        Assert.Equal("done", result!.TerminalNode);
+        Assert.Equal(handoff, new Store(f.Root).Read<GraphCompletion>("001", GraphSequence.CompletionFile)!.Handoff);
     }
 
     [Fact]
     public async Task CompletionRejectsMissingConfiguredHeadingEvenWhenReviewerSuppliesIt()
     {
         using var f = new Fixture();
-        var manifest = f.Manifest with { HandoffHeadings = ["## API pública"] };
+        var manifest = DefaultGraph.Apply(f.Manifest with { HandoffHeadings = ["## API pública"] }); Engine.Validate(manifest);
         var runner = new FakeRunner((r, _) => Task.FromResult(new AgentResult(Verdict.Pass, "ok", ["C1"], [],
             r.Role == Role.Reviewer ? "## API pública\nRevisado." : "Sem o título exigido.")));
-        var state = await new Engine(runner, new FakeVerifier()).RunAsync(manifest, "001", "V1", default);
-        Assert.Equal(Phase.Blocked, state.Phase);
-        Assert.Contains("## API pública", state.Message);
-        Assert.False(File.Exists(Path.Combine(f.Root, ".spec-engine", "specs", "001", "done.json")));
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => GraphSequence.RunAsync(manifest, manifest.Specs[0], new GraphExecutor(runner, new FakeVerifier()), default));
+        Assert.Contains("maxVisits", error.Message);
+        Assert.Contains(new Store(f.Root).Journal(), e => e.Kind == "InvariantRejected" && e.Data.GetProperty("description").GetString()!.Contains("## API pública"));
+        Assert.False(GraphSequence.IsDone(manifest, manifest.Specs[0]));
     }
 }

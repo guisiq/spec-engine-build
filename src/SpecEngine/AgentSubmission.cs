@@ -17,40 +17,59 @@ public sealed record AgentSubmission(
 {
     public AgentResult Validate(SpecDefinition spec, Role role, bool allowPartialPass = false)
     {
-        if (string.IsNullOrWhiteSpace(Summary)) throw new InvalidDataException("summary é obrigatório.");
-        if (string.IsNullOrWhiteSpace(Handoff)) throw new InvalidDataException("handoff é obrigatório.");
-        if (CoveredCriteria is null || Findings is null) throw new InvalidDataException("coveredCriteria e findings são obrigatórios.");
-        var criteria = spec.Criteria.Select(c => c.Id).ToHashSet(StringComparer.Ordinal);
-        var unknown = CoveredCriteria.Where(id => !criteria.Contains(id)).Distinct(StringComparer.Ordinal).ToArray();
-        if (unknown.Length > 0) throw new InvalidDataException("Critério desconhecido em coveredCriteria: " + string.Join(", ", unknown));
-        if (CoveredCriteria.Distinct(StringComparer.Ordinal).Count() != CoveredCriteria.Length)
-            throw new InvalidDataException("coveredCriteria não pode conter duplicatas.");
-        foreach (var finding in Findings)
+        var result = TypedResult(role);
+        var errors = ResultErrors(spec, result, !(allowPartialPass && (role is Role.Architect or Role.Analyst))).ToList();
+        if (Memories is { } proposals)
         {
-            if (string.IsNullOrWhiteSpace(finding.Id) || string.IsNullOrWhiteSpace(finding.Description) || string.IsNullOrWhiteSpace(finding.Evidence))
-                throw new InvalidDataException("Cada finding exige id, criterionId, description e evidence não vazios.");
-            if (!criteria.Contains(finding.CriterionId))
-                throw new InvalidDataException("Critério desconhecido em finding: " + finding.CriterionId);
+            if (MemoryCatalog.BatchError(proposals.Length) is { } limit) errors.Add(limit);
+            for (var i = 0; i < proposals.Length; i++)
+            {
+                var proposal = proposals[i];
+                errors.AddRange(MemoryCatalog.ProposalErrors(proposal).Select(error => $"memories[{i}]: {error}"));
+            }
         }
-        if (Verdict == Verdict.Pass && Findings.Length > 0) throw new InvalidDataException("verdict Pass não pode conter findings.");
-        if (Verdict == Verdict.Pass && !(allowPartialPass && (role is Role.Architect or Role.Analyst)) && !spec.Criteria.All(c => CoveredCriteria.Contains(c.Id, StringComparer.Ordinal)))
-            throw new InvalidDataException("verdict Pass exige cobertura de todos os critérios da spec.");
-        if (VerifyAddenda is { Length: > 0 } && role is not (Role.Reviewer or Role.Analyst))
-            throw new InvalidDataException("verifyAddenda só pode ser enviado por Reviewer ou Analyst.");
+        if (errors.Count != 0) throw new InvalidDataException(string.Join("\n", errors.Distinct()));
+        return result;
+    }
+
+    private AgentResult TypedResult(Role role)
+    {
+        if (Summary is null || Handoff is null || CoveredCriteria is null || Findings is null || Findings.Any(f => f is null)
+            || Memories?.Any(p => p is null || p.Sources?.Any(s => s is null) == true) == true)
+            throw new InvalidDataException("engine_submit contém campo obrigatório ou item de coleção nulo.");
+        if (VerifyAddenda is { Length: > 0 } && role is not (Role.Reviewer or Role.Analyst)) throw new InvalidDataException("verifyAddenda só pode ser enviado por Reviewer ou Analyst.");
         if (Split is not null && role != Role.Analyst) throw new InvalidDataException("split só pode ser enviado por Analyst.");
-        if (Memories?.Any(m => string.IsNullOrWhiteSpace(m.Statement) || m.Sources is null || m.Sources.Length == 0 ||
-                m.Kind == MemoryKind.Lesson && (string.IsNullOrWhiteSpace(m.Condition) || string.IsNullOrWhiteSpace(m.Action))) == true)
-            throw new InvalidDataException("Memórias exigem statement e sources; lições exigem condition e action.");
         return new(Verdict, Summary, CoveredCriteria, Findings, Handoff, Memories, Progress, VerifyAddenda, Split);
     }
 
-    public static AgentResult Parse(JsonElement value, SpecDefinition spec, Role role, bool allowPartialPass = false)
+    internal static IEnumerable<string> ResultErrors(SpecDefinition spec, AgentResult result, bool requireCoverage)
+    {
+        if (string.IsNullOrWhiteSpace(result.Summary)) yield return "summary é obrigatório.";
+        if (string.IsNullOrWhiteSpace(result.Handoff)) yield return "handoff é obrigatório.";
+        if (result.Verdict == Verdict.Pass && result.Findings.Length > 0) yield return "verdict Pass não pode conter findings.";
+        var valid = spec.Criteria.Select(c => c.Id).ToHashSet(StringComparer.Ordinal);
+        foreach (var group in result.CoveredCriteria.GroupBy(id => id, StringComparer.Ordinal))
+        {
+            if (!valid.Contains(group.Key)) yield return "Critério desconhecido em coveredCriteria: " + group.Key;
+            if (group.Count() > 1) yield return "Critério duplicado em coveredCriteria: " + group.Key;
+        }
+        foreach (var f in result.Findings)
+        {
+            if (string.IsNullOrWhiteSpace(f.Id) || string.IsNullOrWhiteSpace(f.Description) || string.IsNullOrWhiteSpace(f.Evidence))
+                yield return "Cada finding exige id, criterionId, description e evidence não vazios.";
+            if (!valid.Contains(f.CriterionId)) yield return $"Finding {f.Id} referencia criterionId inexistente: {f.CriterionId}";
+        }
+        var missing = valid.Except(result.CoveredCriteria).ToArray();
+        if (requireCoverage && result.Verdict == Verdict.Pass && missing.Length > 0) yield return "Pass exige cobertura de todos os critérios; faltam: " + string.Join(", ", missing);
+    }
+
+    public static AgentResult Parse(JsonElement value, SpecDefinition spec, Role role, bool allowPartialPass = false, bool graphValidatesResult = false)
     {
         if (value.ValueKind != JsonValueKind.Object) throw new InvalidDataException("engine_submit exige um objeto result.");
         AgentSubmission submission;
         try { submission = JsonSerializer.Deserialize<AgentSubmission>(value, Json.Options) ?? throw new InvalidDataException("Resultado vazio."); }
         catch (JsonException ex) { throw new InvalidDataException("Resultado inválido: " + SafeJsonError(ex)); }
-        return submission.Validate(spec, role, allowPartialPass);
+        return graphValidatesResult ? submission.TypedResult(role) : submission.Validate(spec, role, allowPartialPass);
     }
 
     private static string SafeJsonError(JsonException ex)

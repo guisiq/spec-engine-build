@@ -95,17 +95,18 @@ antes de limitar o texto, preservando sequências `\n` que sejam conteúdo liter
 | Plano | Componente | Arquivo |
 |---|---|---|
 | Kit Base | Funcionamento base do orquestrador (manifesto base com modelos `mai-code-2` / `mai-code-2-flash` e família `gemini-4-argon` / `carbon` / `hydrogen` / `neon`, protocolo, template de análise, gates com prazo e sandbox) | `templates/orchestrator/` |
-| §3, §6 | Máquina de estados, revisão independente, prova por hash de conteúdo, envelope por invocação | `src/SpecEngine/Engine.cs`, `Contracts.cs` |
-| §5 Recuperação | Journal append-only (intenção → resultado), cauda truncada descartada, `recovery.json` com operações não confirmadas reobservadas | `Storage.cs` |
-| §5 Continuidade | `progress.jsonl` (hash base/resultado, arquivos alterados, diagnósticos, hipóteses descartadas, próxima ação) | `Engine.cs` |
-| §6 | Ledger requisito → achado → evidência com chave estável e deduplicação | `Ledger.cs` |
+| §3, §6 | Executor único baseado em grafo (nós Agent/Gate/Decision/Subgraph/FanIn), revisão independente como nó, conclusão com prova de contrato e saídas; o grafo padrão `default-flow` (implement → verify → review → final_verify → done) é derivado do manifesto | `GraphExecutor.cs`, `GraphSequence.cs`, `DefaultGraph.cs`, `Engine.cs` (validação e hash do contrato) |
+| §5 Recuperação | **Journal** append-only de eventos operacionais (intenção → resultado; ids, hashes e roteamento, sem texto de prompt), cauda truncada descartada, operações não confirmadas reobservadas | `Storage.cs` |
+| §5 Continuidade | **Trace** de carga de trabalho por execução (`.spec-engine/traces/`): texto do `StepInput`, uso/custo, diffs, `ContextPack`; consultável pelas ferramentas `traces.*` | `TraceStore.cs` |
+| §6 | **Ledger** único requisito → achado → evidência com chave estável e deduplicação; estado, brief do próximo agente, guarda `openFindings` e conclusão leem só dele | `Ledger.cs` |
 | §5 Memória | Catálogo persistente (`.spec-engine/memory.json`): agente só propõe; controlador valida hash de fonte; promoção só em DONE; lições exigem avaliação externa; `supersedes` | `Memory.cs` |
 | §5 Contexto | Pacote com seções obrigatórias (nunca truncadas) e memórias opcionais dentro do orçamento | `Memory.cs` (`ContextAssembler`) |
 | §10, §15 | Scripts com declaração (spec, ticket, finalidade, propriedade, perfil, capacidades), Docker sem rede, recibos, resultado em quatro estados | `Scripts.cs` |
 | §15 Code Mode | Broker com catálogo descobrível (`tools.search`, `tools.describe`), efeitos Read/Compute/Write, orçamento e redação de segredos | `ToolBroker.cs` |
 | §16 | Decisões tipadas (`decision.decide`, `decision.batch`: estado + perguntas nomeadas Binary/Choice/Ordinal), abstenção por pergunta, cache por identidade do modelo, métricas (macro-F1, Brier, p95, risco-cobertura), validação de split | `Decisions.cs`, `ToolBroker.cs` |
 | §16 + §9 | Servidor local de decisão iniciado e supervisionado pelo motor (`localDecision` no manifesto), Job Object com orçamento < 2.000.000.000 bytes, encerrado ao estourar | `Inference.cs` (`SupervisedDecisionServer`) |
-| Governança | Modelo e créditos por papel, promoção do reparador, orçamento de créditos, divisão de specs pelo Analyst (manual em Standard; automática por configuração em Graph), adendos de verificação do revisor/analista, pré-requisitos externos somente leitura | `Governance.cs` |
+| Governança | Modelo e créditos por papel (`EscalationPolicy`), orçamento de créditos (`CreditLedger`), divisão de specs pelo Analyst (automática com `execution.autoApproveSplits`), adendos de verificação do revisor/analista, pré-requisitos externos somente leitura | `Governance.cs` |
+| Extensão | Pontos de plugin sem editar o núcleo: `ToolHandlerRegistry` (handlers de ferramenta e disponibilidade por papel), `WorkspaceDiagnostics.Register` (pilhas de `diagnostics.run`), `LoopMiddlewareRegistry`, `OutputSchemaRegistry` | `ToolHandlers.cs`, `DiagnosticsProviders.cs`, `LoopMiddlewareRegistry.cs`, `GraphContracts.cs` |
 | §7 | Avaliação offline de propostas de melhoria: chaves protegidas, só split de teste, regressões por caso | `Improvement.cs` |
 | §9 | Supervisor de inferência com orçamento de memória comprometida (Job Object no Windows) | `Inference.cs` |
 | §8 | Telemetria `ActivitySource`/`Meter` "SpecEngine" | `Telemetry.cs` |
@@ -126,8 +127,6 @@ files <manifest.json> <path> [depth] [--json]
 journal <manifest.json> <spec-id>
 credits <manifest.json> <spec-id>
 addenda <manifest.json> <spec-id>
-approve-split <manifest.json> <spec-id>
-discard-split <manifest.json> <spec-id>
 memory list|search|promote <manifest.json> <spec-id|memory-id> [query|evaluation-ref]
 evaluate <rows.json>
 split-check <rows.json>
@@ -159,14 +158,10 @@ anteriores à mudança de contrato precisam de nova revisão explícita.
 
 ### Compatibilidade das provas de conclusão
 
-Provas do formato pré-H2 de `engine-policy-v3` são aceitas sem reescrever
-`done.json` quando o hash original pode ser reconstruído exatamente, todos
-os gates continuam com `stage: Fast` e `hashIgnore` está omitido, nulo ou vazio.
-A reconstrução usa a lista completa de verificações e seus campos antigos.
-Mudanças reais no contrato ou no handoff continuam invalidando a prova;
-ao consultar uma spec já concluída, o hash de conteúdo também é verificado.
-O journal registra `LegacyCompletionContractAccepted` e o CLI informa a
-compatibilidade. Novas conclusões continuam usando o formato atual do hash.
+Não há mais formato de prova legado: a conclusão é sempre a `graph-completion.json`
+da sequência (contrato, saídas, handoff do último papel com escrita e provas de
+gate). Conclusões geradas por versões anteriores do motor (`done.json`,
+`engine-policy-v*`) não são reaproveitadas e a spec é reexecutada.
 
 ### Escalada de modelo por papel
 
@@ -184,13 +179,12 @@ teve e usa o último degrau com `afterCalls <= chamadas`.
 ### Perfis por spec (`specProfiles`)
 
 `specProfiles` mapeia um nome para `{ "specs": [...], "roles"?: [...],
-"contextChars"?: N, "maxToolCalls"?: N, "creditBudget"?: N, "graph"?: "id" }`. Nas specs listadas, cada entrada de
+"contextChars"?: N, "maxToolCalls"?: N, "creditBudget"?: N, "graph"?: "id", "maxRoleRuns"?: { "Papel": N } }`. Nas specs listadas, cada entrada de
 `roles` substitui a do mesmo papel no manifesto (fallbacks e escalada seguem
 as regras acima) e os orçamentos informados substituem os globais. Uso típico:
 um modelo de janela grande (por exemplo `hydrafusion`) para specs de análise
 que precisam ler muitos resultados de uma vez. Uma spec pertence a no máximo
-um perfil. No modo Standard, os perfis não entram no hash do contrato; no modo
-Graph, a conclusão registra o grafo e as configurações efetivas do perfil.
+um perfil. A conclusão registra o grafo e as configurações efetivas do perfil.
 No loop, `loop.proposalFile` aceita `specs[].profile` e
 `analysisProfile`, que precisam existir em `specProfiles`; as specs criadas
 entram no perfil indicado.
@@ -200,11 +194,9 @@ listadas; quando omitido, mantém o valor global. O consumo já registrado conti
 contando contra o novo limite. A opção CLI `--credit-budget` prevalece também
 sobre os perfis durante aquela execução.
 
-`authorityWrites` (opcional) lista caminhos exatos de `authorityFiles` que só as
-specs do perfil podem editar (Implementer/Repairer, também no commit
-automático). Esses arquivos continuam no prompt como fontes normativas; inputs
-de specs nunca são liberados. Propostas do loop não podem usar perfis com
-`authorityWrites`, para que specs geradas não herdem a permissão.
+`authorityWrites` não é suportado: a validação recusa o campo, e arquivos de
+autoridade e inputs de specs nunca são editáveis por agentes (nem no commit
+automático). Propostas do loop também não podem usá-lo.
 
 ### Loop autônomo e MCP
 
@@ -214,35 +206,63 @@ evidências e de 1 a 4 specs, e anexa ao manifesto as specs
 `<idPrefix><NN><a..d>-<slug>` mais `<idPrefix><NN>z-analise`, gerada a partir
 de `loop.analysisTemplate`. Depois repete.
 
-O manifesto pode escolher a estrutura sem alterar a continuidade:
+O manifesto escolhe o grafo padrão e as políticas de execução:
 
 ```json
-"execution": { "mode": "Graph", "defaultGraph": "grafo-padrao", "autoApproveSplits": true }
+"execution": { "defaultGraph": "grafo-padrao", "autoApproveSplits": true }
 ```
 
-Nesse modo, `run`, `run-all` e `loop` executam o grafo declarado em
-`specProfiles.<perfil>.graph`, ou o grafo padrão quando não há perfil com grafo.
-Sem `execution`, o comportamento anterior (`Standard`) permanece. Em ambos os
-modos, `run-all` executa uma sequência e `loop` controla sua repetição.
-O modo Graph exige terminal `done`, `invariant-verifier`, cobertura dos
-critérios e gates obrigatórios após a última escrita. Conclusões são persistidas
-separadamente e não reutilizam estado de `Standard`; alterações no contrato
+Existe um único fluxo de execução: `run`, `run-all` e `loop` executam o grafo
+declarado em `specProfiles.<perfil>.graph`, ou o grafo padrão. Sem `roleSets`,
+`graphs` e `objectives` no manifesto, o motor deriva o `default-flow` dos papéis
+e das verificações, com o middleware padrão. O campo `execution.mode`
+foi removido (o manifesto rejeita campos desconhecidos). `run-all` executa uma
+sequência e `loop` controla sua repetição.
+A conclusão exige terminal `done`, `invariant-verifier`, cobertura dos
+critérios e gates obrigatórios após a última escrita. Alterações no contrato
 ou nas saídas registradas invalidam a retomada. Alterações posteriores nas mesmas
 saídas são aceitas quando registradas por outra spec concluída. Após uma
 interrupção, escritas não confirmadas ou mudanças sem conclusão exigem revisão
-antes de retomar. Perfis com `authorityWrites` não são suportados no modo Graph.
+antes de retomar.
+
+Se a resposta de um agente viola o contrato (por exemplo, duas fontes com SHA-256
+incorreto e um `supersedes` inexistente), o `invariant-verifier` registra todos os
+achados independentes da resposta no ledger. O **mesmo nó** recebe a lista e o
+envio rejeitado para reenviar `engine_submit` completo, sem rodar gates ou
+publicar memórias, adendos ou divisões daquele envio. A nova chamada conta para
+os limites do nó e do papel e para o orçamento. Sem `maxCalls` nem `maxVisits`
+efetivos, há uma única tentativa automática de correção. Um `Repair` válido
+(defeito no trabalho, não na resposta) continua pela aresta normal do grafo.
+Ao esgotar as tentativas do handoff, o grafo pode tomar a sua aresta de
+rejeição se ela levar diretamente a uma decisão terminal sem sucesso; caso
+contrário interrompe o nó com os achados disponíveis para retomada.
+
+Uma fonte ausente é identificada pelo caminho; para hash divergente são
+informados o SHA-256 citado e o atual. Fontes de memória usam a mesma política
+na proposta, promoção e consulta: `hashIgnore` efetivo do grafo dispensa apenas
+a comparação de hash, nunca a existência nem o confinamento no workspace.
+Para registros que **só recebem novas linhas**, declare os caminhos relativos
+exatos no manifesto, por exemplo `"appendOnlySources": ["runs/registry.jsonl"]`.
+Aceita-se o SHA-256 do arquivo inteiro ou de um prefixo intacto terminado em
+LF (incluindo os bytes originais de CRLF, se houver). Reescrever ou remover
+bytes citados invalida a referência. Isso não retira os arquivos do snapshot nem
+afrouxa o contrato de evidências com JSON Pointer; para estas, cite um JSON
+imutável da execução.
+
 Com `execution.autoApproveSplits: true`, uma proposta válida do `Analyst` divide
-a spec atual em **2 a 5 filhas**, sem `approve-split`. O controlador grava a
+a spec atual em **2 a 5 filhas**. A divisão é sempre automática; `approve-split`
+e `discard-split` foram removidos. O controlador grava a
 proposta e as saídas intermediárias, insere as filhas no manifesto e recarrega
 o plano. Elas herdam perfil/grafo, escopo, raízes de escrita e gates; cada uma
 precisa de sua própria prova. A pai roda **depois** das filhas, ainda com todos
 os critérios originais. Ao repetir o comando, inclusive `run` ou `--from` na
 pai, filhas já concluídas são verificadas e não são executadas de novo.
 
-A opção é desligada por padrão. Não se aceita uma segunda divisão da mesma
+A opção é desligada por padrão.
+Não se aceita uma segunda divisão da mesma
 pai, divisão de uma filha, nem propostas de ramos paralelos ou de `run-objective`.
 Esse comando executa um objetivo independentemente e não registra conclusões
-para a sequência. Em `Standard`, a divisão continua pendente até `approve-split`.
+para a sequência.
 
 #### Edições externas
 
@@ -253,7 +273,7 @@ com `autoCommit: false`. As demais alterações seguem `execution.externalEdits`
 - `Block` (padrão): a árvore suja, o contrato ou as saídas alterados depois da
   conclusão, o manifesto alterado antes de uma divisão e as escritas não
   confirmadas interrompem a execução, como antes.
-- `Warn` (apenas no modo Graph): essas situações são registradas e a execução
+- `Warn`: essas situações são registradas e a execução
   segue. O `clean-worktree` emite `ExternalEditDetected` com os arquivos; as
   demais travas emitem `ExternalEditAccepted` (`contract`, `output`,
   `split-contract`, `split-manifest`, `unconfirmed-tool`) uma vez por valor e
@@ -312,7 +332,7 @@ observation masking: ponteiro em vez de saída bruta; prefixo estável para cach
   com o mesmo hash volta como `unchanged: true` sem conteúdo (evento
   `ReadDeduplicated`); `force: true` reenvia. `files_write` marca o conteúdo
   escrito como entregue. Não atravessa sessões.
-- **Pacote de contexto** (modo Graph, `ContextPack.cs`): antes do prompt do nó
+- **Pacote de contexto** (`ContextPack.cs`): antes do prompt do nó
   entram os contratos (`spec.inputs` + `context.contracts` + `authorityFiles`)
   completos até `contractChars`; os que não cabem entram como esqueleto. Segue
   um mapa raso do workspace. Os contratos completos são pré-marcados para a
@@ -351,38 +371,92 @@ entram no allowlist como `servidor/ferramenta`, e só elas são aprovadas.
 `${env:NOME}` em `env`/`headers` é resolvido no início da sessão. O MCP só é
 ligado quando a web está habilitada (sem `--no-web`).
 
-### Tentativas e Analyst
+### Limites de execução e Analyst
 
-`--unlimited-attempts` (`maxAttempts: 0`) desativa somente o limite de
-tentativas e exige `creditBudget` por spec. O Analyst tem orçamento separado:
-`maxAnalystRuns` (padrão 5) e `analystTunedAfter` (padrão 3). Com
-`analyzeEvery: 2`, consulta-se após as tentativas 2, 4, 6, 8 e 10; as três
-primeiras análises são normais e a quarta/quinta usam `analyst-tuned`. Após
-a tentativa 12, a próxima consulta bloqueia **antes** de uma sexta chamada.
-Não bloqueia imediatamente após a quinta: ainda há oportunidade de reparo.
-`maxAnalystRuns: 0` desativa as análises; `analyzeEvery: 0` desativa consultas
-periódicas, mantendo a consulta final quando esgotam tentativas limitadas.
+O laço de reparo é limitado pelo próprio grafo, não por contadores de tentativas:
+`maxVisits` (grafo ou nó) interrompe com `No '<nó>' excedeu maxVisits.`,
+`maxCalls` por nó interrompe com `excedeu maxCalls.`, e `creditBudget` (spec,
+perfil, grafo ou `--credit-budget`) esgota o orçamento de créditos. Orçamento
+ilimitado (`Budget.Unlimited`) não impõe teto a papéis sem `maxAiCredits`. Os
+créditos de todos os papéis, inclusive o Analyst, consomem o mesmo `creditBudget`.
+`maxAttempts`, `analyzeEvery`, `maxAnalystRuns`, `analystTunedAfter`,
+`--unlimited-attempts`, `--max-analyst-runs` e `--analyst-tuned-after` foram
+removidos; o Analyst agora é um nó do grafo, posicionado e limitado como qualquer
+outro (veja `templates/orchestrator/README.md`). O substituto de
+`--max-analyst-runs` é genérico: o limite por papel descrito abaixo.
 
-O contador `analystRuns` e `lastAnalyzedAttempt` persistem por spec e não são
-zerados ao retomar. `--max-analyst-runs N` e `--analyst-tuned-after N`
-sobrescrevem a política nesta execução, independentemente de `--unlimited-attempts`.
-Os créditos do Analyst também consomem `creditBudget`.
+#### Limite persistente de execuções por papel (`maxRoleRuns`)
 
-O perfil tunado mantém o modelo/créditos do Analyst, mas exige investigar
-metadados históricos, comparar recomendações anteriores e diagnosticar
-impedimentos de permissões/configuração, em vez de apenas recomendar retentar.
+`--max-role-runs <papel>=<N>[,<papel>=<N>]` (opção repetível) limita quantas vezes
+um papel pode ser invocado **por spec**, para qualquer papel declarado em
+`roleSets` (embutido, como `Analyst` e `Reviewer`, ou criado no manifesto).
+Os mesmos limites podem ser fixos no manifesto:
+
+```json
+"execution": { "maxRoleRuns": { "Analyst": 5, "Auditor": 3 } },
+"specProfiles": { "analise": { "specs": ["001"], "maxRoleRuns": { "Analyst": 8 } } }
+```
+
+- **Precedência:** `--max-role-runs` > `specProfiles.<perfil>.maxRoleRuns` >
+  `execution.maxRoleRuns`, por papel (papéis sem limite em nenhuma fonte seguem
+  ilimitados). Na CLI o papel não diferencia maiúsculas; no manifesto a chave
+  deve ser exatamente o id do papel em `roleSets`, e o limite deve ser `>= 1`
+  (a validação recusa papel inexistente, limite inválido e papel repetido na CLI).
+  A CLI também recusa, com exit code 1 e antes de iniciar qualquer execução, a
+  opção sem valor (por exemplo, no fim da linha), com valor vazio, com item vazio
+  (`Auditor=2,`) ou na forma `--max-role-runs=...` (use argumento separado): um teto
+  pedido nunca é ignorado em silêncio.
+- **Persistente:** o contador é derivado dos eventos `AgentInvoked` do journal, sem
+  estado extra. Sobrevive a novas execuções e retomadas, nunca é zerado por
+  tentativas ou créditos e passa a contar com o novo valor ao aumentar o limite.
+  Vale para todo o grafo (subgrafos e ramos paralelos), com reserva atômica.
+- **Ao esgotar:** a execução falha antes de invocar o agente, com
+  `Limite de execuções do papel '<papel>' esgotado (n/max) na spec '<spec>'`
+  (como `maxCalls`, e não mais `Blocked`); o ponto de retomada é mantido, então
+  aumentar o limite continua do mesmo nó.
+- **Visibilidade:** `status`, o resumo da sequência (`run-all`) e
+  `orchestrator.describe` mostram `roleRuns` (`papel`, `used`, `limit`).
+- O limite não entra no hash do contrato da spec: alterá-lo não invalida
+  conclusões já registradas.
+
 `orchestrator.describe` expõe regras efetivas, permissões, fontes protegidas,
-gates e limites. `runs.history` (paginação `skip`/`limit`, até 20 invocações)
-e `runs.inspect` (`executionId`) expõem apenas metadados da spec corrente,
-com redação de segredos: envelopes, resultados, progresso, diagnósticos,
-créditos, alvos e erros recorrentes de ferramentas. Não expõem transcripts
-nem dão acesso irrestrito ao estado. Histórico antigo sem duração/alvo não
-é inventado. Os perfis e a sequência da análise ficam no envelope e no log.
+gates e limites. `runs.history` (paginação `skip`/`limit`, até 20 execuções)
+e `runs.inspect` (`executionId`) expõem apenas metadados da spec corrente
+(journal, créditos, alvos e erros recorrentes de ferramentas), com redação de
+segredos. Não expõem transcripts nem dão acesso irrestrito ao estado.
 
-`Analyst` pode retornar `Blocked` por impedimento demonstrado: a engine
-interrompe diretamente, sem fingir que todo problema operacional é lacuna
-normativa. Sem split, o resumo/próxima ação seguem para as próximas invocações.
-Findings também entram no ledger. No modo Standard, splits exigem aprovação humana.
+Achados de qualquer papel entram **somente** no ledger único da spec
+(`TaskLedger`, veja abaixo). O Analyst não bloqueia por conta própria: um
+`Blocked` ou qualquer terminal diferente de `done` interrompe a execução com
+`InvalidOperationException`, e a spec só divide com `autoApproveSplits`.
+
+### Responsabilidades: Journal, Trace, Ledger e memória
+
+Cada informação tem um único dono, evitando gravar o mesmo dado em vários lugares:
+
+| Fonte | O que guarda | Não guarda |
+| --- | --- | --- |
+| **Journal** (`.spec-engine/journal.jsonl`) | Fatos operacionais e de auditoria: intenção/resultado de ferramentas, `NodeEntered` (valores >200 caracteres viram `sha256:<12> (N chars)`), `StepInputBuilt` (hash e tamanho), `InvariantRejected`, roteamento, créditos | Texto de prompt, handoff completo, achados |
+| **Trace** (`.spec-engine/traces/`) | Conteúdo para análise de carga: `StepInput` com o texto entregue ao agente, `AgentUsage`, `DiffApplied`, `ContextPack`, `GraphStopped` com `openFindings` | Eventos de recuperação/auditoria (`NodeEntered`) |
+| **Ledger** (`TaskLedger`, `ledger.json` da spec) | Achados abertos/resolvidos por critério, chave estável `F-<hash12>` (descrição normalizada), dedup e `alsoResolve` | Estado de execução do grafo |
+| **Memória** (`MemoryCatalog`) | Memória reutilizável entre execuções, promovida por `memory promote` | Achados da execução corrente |
+| **Estado do grafo** | Nó atual, visitas, `handoff`, `writerHandoff`, resultado do último agente | Lista de achados (lida do ledger) |
+
+O handoff de conclusão é o do último papel com `Write` (`writerHandoff`); o
+revisor, somente leitura, só precisa respeitar o limite de bytes. O prompt de
+cada agente termina com o "CONTRATO DO HANDOFF" (limite e `handoffHeadings`).
+
+### Pontos de extensão (plugins e middleware)
+
+Nada abaixo exige editar o núcleo do executor:
+
+| Ponto | Registro | Uso |
+| --- | --- | --- |
+| Ferramentas do broker | `ToolHandlerRegistry.Register(nome, handler, available?)` | Adiciona/substitui um handler e define em quais papéis ele está disponível |
+| Diagnósticos | `WorkspaceDiagnostics.Register(IDiagnosticsProvider)` | Nova pilha para `diagnostics.run` (build/teste/lint de outra linguagem) |
+| Middleware de laço | `LoopMiddlewareRegistry.Register(registration)` + `middleware` no manifesto | `invariant-verifier` (obrigatório) e `credit-floor` são padrão; definir `middleware` os substitui |
+| Esquema de saída | `OutputSchemaRegistry.Register(id, validator)` | Validação de saída por papel |
+| Escalada de modelo | `EscalationPolicy` | Degraus `afterCalls` → modelo/créditos validados em um só lugar |
 
 ### Commit após conclusão técnica
 

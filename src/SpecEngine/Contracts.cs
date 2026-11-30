@@ -2,7 +2,6 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 namespace SpecEngine;
 public static class Json { public static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web) { WriteIndented = true, Converters = { new JsonStringEnumConverter() }, UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow }; public static string Encode<T>(T value) => JsonSerializer.Serialize(value, Options); public static T Decode<T>(string value) => JsonSerializer.Deserialize<T>(value, Options) ?? throw new InvalidDataException("JSON vazio."); }
-public enum Phase { Pending, Implementing, Verifying, Reviewing, FinalVerification, Done, Blocked }
 public enum Role { Implementer, Repairer, Reviewer, Architect, Analyst }
 public enum Verdict { Pass, Repair, Blocked }
 public sealed record Criterion(string Id, string Description, string[] VerifyIds);
@@ -18,25 +17,34 @@ public sealed record RoleSettings(Role Role, string Model, decimal? MaxAiCredits
     public string Name => RoleId ?? Role.ToString();
 }
 public sealed record ModelStep(int AfterCalls, string Model, decimal? MaxAiCredits = null);
+
+/// <summary>Regra única de escalonamento de modelo (papéis do manifesto e papéis do grafo): afterCalls &gt;= 1 estritamente crescente, modelo e créditos válidos.</summary>
+public static class EscalationPolicy
+{
+    public const string Rule = "afterCalls >= 1 estritamente crescente, modelo e créditos válidos.";
+    public static bool IsValid(IReadOnlyList<ModelStep>? steps) =>
+        steps is null || (steps.All(s => s.AfterCalls >= 1 && !string.IsNullOrWhiteSpace(s.Model) && s.MaxAiCredits is null or > 0) && steps.Zip(steps.Skip(1)).All(p => p.Second.AfterCalls > p.First.AfterCalls));
+}
 public sealed record ExternalPrerequisite(string SpecId, string StatusFile, string StateFile, string? Handoff = null);
-public sealed partial record Manifest(string Workspace, string[] AuthorityFiles, SpecDefinition[] Specs, CommandSpec[] Verification, string[] WritableRoots, int MaxAttempts = 3, int ContextChars = 48000, int AgentTimeoutSeconds = 900, string Model = "", string CopilotPath = "copilot", string? SandboxImage = null, RoleSettings[]? Roles = null, decimal? CreditBudget = null, int AnalyzeEvery = 0, int MaxAnalystRuns = 5, string? RepairPromotionModel = null, int RepairPromotionAfter = 0, ExternalPrerequisite[]? ExternalPrerequisites = null, string[]? SnapshotExclude = null, int AddendumTimeoutSeconds = 600, int MaxToolCalls = 100, LocalDecisionSettings? LocalDecision = null, int AnalystTunedAfter = 3, bool AutoCommit = false, Dictionary<string, McpServerSettings>? McpServers = null, LoopSettings? Loop = null, string[]? HandoffHeadings = null, Dictionary<string, SpecProfile>? SpecProfiles = null, RoleSetDefinition[]? RoleSets = null, GraphDefinition[]? Graphs = null, LoopMiddlewareDefinition[]? Middleware = null, string[]? HashIgnore = null, string[]? Imports = null, ObjectiveDefinition[]? Objectives = null, int MaxSubgraphDepth = 8, int? MaxConsecutiveDiagnosticIterations = null, ParallelismDefinition? Parallelism = null);
+public sealed partial record Manifest(string Workspace, string[] AuthorityFiles, SpecDefinition[] Specs, CommandSpec[] Verification, string[] WritableRoots, int ContextChars = 48000, int AgentTimeoutSeconds = 900, string Model = "", string CopilotPath = "copilot", string? SandboxImage = null, RoleSettings[]? Roles = null, decimal? CreditBudget = null, ExternalPrerequisite[]? ExternalPrerequisites = null, int AddendumTimeoutSeconds = 600, int MaxToolCalls = 100, LocalDecisionSettings? LocalDecision = null, bool AutoCommit = false, Dictionary<string, McpServerSettings>? McpServers = null, LoopSettings? Loop = null, string[]? HandoffHeadings = null, Dictionary<string, SpecProfile>? SpecProfiles = null, RoleSetDefinition[]? RoleSets = null, GraphDefinition[]? Graphs = null, LoopMiddlewareDefinition[]? Middleware = null, string[]? HashIgnore = null, string[]? Imports = null, ObjectiveDefinition[]? Objectives = null, int MaxSubgraphDepth = 8, int? MaxConsecutiveDiagnosticIterations = null, ParallelismDefinition? Parallelism = null);
 public sealed partial record Manifest
 {
     public JsonElement? MetaPolicy { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string[]? AppendOnlySources { get; init; }
     public ExecutionSettings? Execution { get; init; }
     /// <summary>Sobrescreve os templates de prompt dos agentes (ver <see cref="PromptTemplates.Slots"/>).</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public Dictionary<string, PromptText>? Prompts { get; init; }
 }
-public enum ExecutionMode { Standard, Graph }
 public enum ExternalEditPolicy { Block, Warn }
-public sealed record ExecutionSettings(ExecutionMode Mode = ExecutionMode.Standard, string? DefaultGraph = null, bool AutoApproveSplits = false, ExternalEditPolicy ExternalEdits = ExternalEditPolicy.Block, decimal SubmitReserve = 0.2m, ContextSettings? Context = null);
+/// <summary><c>MaxRoleRuns</c>: limite persistente de execuções por papel e spec, indexado pelo id de qualquer papel de roleSets (ver <see cref="RoleRunLimits"/>).</summary>
+public sealed record ExecutionSettings(string? DefaultGraph = null, bool AutoApproveSplits = false, ExternalEditPolicy ExternalEdits = ExternalEditPolicy.Block, decimal SubmitReserve = 0.2m, ContextSettings? Context = null, Dictionary<string, int>? MaxRoleRuns = null);
 /// <summary>Contexto inicial dos agentes: pacote de contratos + handoff entre etapas, deduplicação de leituras e classificação de arquivos.</summary>
 public sealed record ContextSettings(bool Pack = true, bool DedupReads = true, int ContractChars = 32000, int HandoffChars = 8000, int HandoffRuns = 2, string[]? Contracts = null, string[]? Evidence = null)
 {
     public static readonly string[] DefaultEvidence = ["**/*.log", "**/*.txt", "**/*.csv", "**/*.jsonl", "**/*.trx"];
     public static ContextSettings For(Manifest manifest) => manifest.Execution?.Context ?? new(Pack: false);
 }
-public sealed record SpecProfile(string[] Specs, RoleSettings[]? Roles = null, int? ContextChars = null, int? MaxToolCalls = null, string[]? AuthorityWrites = null, decimal? CreditBudget = null, string? Graph = null);
+public sealed record SpecProfile(string[] Specs, RoleSettings[]? Roles = null, int? ContextChars = null, int? MaxToolCalls = null, string[]? AuthorityWrites = null, decimal? CreditBudget = null, string? Graph = null, Dictionary<string, int>? MaxRoleRuns = null);
 public sealed record McpServerSettings(string Type, string[] Tools, string? Command = null, string[]? Args = null, string? Url = null, Dictionary<string, string>? Env = null, Dictionary<string, string>? Headers = null, int? TimeoutMs = null);
 public sealed record LoopSettings(string Scope, string IdPrefix, string ProposalFile, string SpecRoot, string AnalysisTemplate, string[] CommonInputs, string[] VerifyIds, string[] AnalysisAcceptance, int MaxIterations = 20, LoopDecision[]? ApprovalRequiredFor = null);
 public enum LoopDecision { Deepen, ScaleUp, Pivot, RefuteBranch, Stop }
@@ -53,22 +61,15 @@ public sealed record SubspecProposal(string Id, string Title, string Goal, strin
 public sealed record SplitProposal(string Parent, string Rationale, string[] Metrics, SubspecProposal[] Subspecs, string[]? ParentKeeps = null);
 public sealed record AgentUsage(decimal? AiCredits, string Source, string? Error = null);
 public sealed record AgentResult(Verdict Verdict, string Summary, string[] CoveredCriteria, Finding[] Findings, string Handoff, MemoryProposal[]? Memories = null, ProgressNote? Progress = null, VerifyAddendumRequest[]? VerifyAddenda = null, SplitProposal? Split = null, AgentUsage? Usage = null);
-public sealed record ExecutionBudget(int AgentTimeoutSeconds, int ToolCalls, int ContextChars);
-public sealed record ExecutionEnvelope(string ExecutionId, Role Role, string SpecId, string Scope, int Attempt, string[] CriterionIds, string BaseContentHash, string ManifestHash, string PromptVersion, string PolicyVersion, string ResultSchemaVersion, string[] MemoryIds, string ContextHash, ExecutionBudget Budget, string[] Tools, DateTimeOffset At, string? Model = null, decimal? MaxAiCredits = null, string? Profile = null, int? AnalysisNumber = null);
-public sealed record AgentRequest(string ExecutionId, Role Role, SpecDefinition Spec, string Context, string Workspace, ExecutionEnvelope? Envelope = null, RoleSettings? Settings = null);
+public sealed record AgentRequest(string ExecutionId, Role Role, SpecDefinition Spec, string Context, string Workspace, RoleSettings? Settings = null, bool GraphValidatesResult = false);
 public interface IAgentRunner { Task<AgentResult> RunAsync(AgentRequest request, ToolBroker tools, CancellationToken ct); }
 public sealed record CommandResult(string Id, int ExitCode, bool TimedOut, string Output, long ElapsedMs);
 public interface IVerifier { Task<CommandResult[]> VerifyAsync(Manifest manifest, CancellationToken ct); }
-public sealed record Completion(string SpecId, string ContentHash, string ManifestHash, string HandoffHash, string ReviewExecutionId, DateTimeOffset At);
-public sealed record RunState(string SpecId, Phase Phase, int Attempts, string? ContentHash, string? ReviewExecutionId, Finding[] Findings, string Message, DateTimeOffset At, int AnalystRuns = 0, int LastAnalyzedAttempt = 0, decimal CreditsSpent = 0, string? PendingSplit = null);
 public sealed record CreditRecord(string ExecutionId, Role Role, string? Model, decimal? Measured, decimal Charged, string Source, string? Error, DateTimeOffset At);
 public sealed record AddendumRecord(string Name, string Sha256, string Reason, Role RegisteredBy, string ExecutionId, DateTimeOffset At);
 public sealed record JournalEntry(string ExecutionId, string Kind, DateTimeOffset At, JsonElement Data, string? SpecId = null);
-public sealed record DiagnosticRecord(string Id, int ExitCode, bool TimedOut, long ElapsedMs, string ArtifactRef);
-public sealed record ProgressRecord(string SpecId, int Attempt, string ExecutionId, Role Role, string BaseContentHash, string ResultContentHash, string[] ChangedFiles, DiagnosticRecord[] Diagnostics, string StopReason, string[] DiscardedHypotheses, string NextAction, DateTimeOffset At);
 public sealed record UnconfirmedOperation(string ExecutionId, string CallId, string Tool, string? Target, string? CurrentHash, DateTimeOffset At);
-public sealed record RecoveryReport(string SpecId, Phase InterruptedPhase, UnconfirmedOperation[] Operations, DateTimeOffset At);
 public enum MemoryKind { Fact, Decision, Finding, Lesson } public enum MemoryStatus { Proposed, Verified, Superseded, Invalid } public enum Authority { Normative, Operational, CurrentSpec, Dependency, Evidence }
-public sealed record MemoryRecord(string Id, MemoryKind Kind, string SpecId, string Statement, SourceRef[] Sources, Authority Authority, MemoryStatus Status, string[] ValidFor, string? Supersedes, string ProposedBy, string? StatusReason, string? Condition, string? Action, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt);
+public sealed record MemoryRecord(string Id, MemoryKind Kind, string SpecId, string Statement, SourceRef[] Sources, Authority Authority, MemoryStatus Status, string[] ValidFor, string? Supersedes, string ProposedBy, string? StatusReason, string? Condition, string? Action, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt, string? SourceGraph = null);
 public enum FindingStatus { Open, Resolved }
-public sealed record LedgerEntry(string Key, string Source, string CriterionId, string Description, string[] AgentIds, string[] EvidenceRefs, FindingStatus Status, int Occurrences, string? ResolvedBy, DateTimeOffset FirstSeen, DateTimeOffset UpdatedAt);
+public sealed record LedgerEntry(string Key, string Source, string CriterionId, string Description, string[] AgentIds, string[] EvidenceRefs, FindingStatus Status, int Occurrences, string? ResolvedBy, DateTimeOffset FirstSeen, DateTimeOffset UpdatedAt, string Evidence = "");

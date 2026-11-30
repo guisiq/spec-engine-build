@@ -25,7 +25,7 @@ public sealed class TraceAndArchiveTests
         {
             var output = await tools.CallAsync("files.read", Json.Encode(new { path = "input.json" }), default);
             Assert.Contains("segredo-muito-sensivel", output);
-            return new AgentResult(Verdict.Pass, "ok", ["C1"], [new("finding-1", "C1", "pendência rastreável", "trace")], "ok", Usage: new(3, "teste"));
+            return new AgentResult(Verdict.Repair, "correção pendente", ["C1"], [new("finding-1", "C1", "pendência rastreável", "trace")], "ok", Usage: new(3, "teste"));
         });
         await new GraphExecutor(runner, new FakeVerifier()).ExecuteAsync(manifest, graph.Id, spec, default);
 
@@ -48,9 +48,9 @@ public sealed class TraceAndArchiveTests
         Assert.Contains("wallMilliseconds", trace);
         Assert.Contains("deadlinePauseCount", trace);
         Assert.Contains("gateWallMilliseconds", trace);
-        Assert.Contains("NodeEntered", trace);
         Assert.Contains("DiffApplied", trace);
-        Assert.Contains("finding-1", trace);
+        Assert.DoesNotContain("NodeEntered", trace);
+        Assert.Contains(TaskLedger.Key("C1", "pendência rastreável"), trace);
         Assert.DoesNotContain("segredo-muito-sensivel", trace);
         Assert.Contains("[REDACTED]", trace);
         var tracePath = Path.Combine(fixture.Root, ".spec-engine", "traces", "objective-1", runId, "trace.jsonl");

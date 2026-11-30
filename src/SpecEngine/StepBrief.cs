@@ -20,6 +20,7 @@ public static class StepBrief
         if (node.Type == GraphNodeType.Agent && submitted is not null && role is not null)
         {
             state["agentNode"] = node.Id; state["agentRole"] = role.Id; state["agentVerdict"] = submitted.Verdict.ToString();
+            if (role.Capabilities.Contains(RoleCapability.Write)) state["writerHandoff"] = submitted.Handoff;
             if (submitted.Progress is { } progress)
             {
                 state["stopReason"] = progress.StopReason;
@@ -30,8 +31,6 @@ public static class StepBrief
             Set(state, "memories", submitted.Memories is { Length: > 0 } memories ? Json.Encode(memories) : null);
             Set(state, "verifyAddenda", submitted.VerifyAddenda is { Length: > 0 } addenda ? Json.Encode(addenda) : null);
             Set(state, "split", submitted.Split is { } split ? Json.Encode(split) : null);
-            if (submitted.Findings.Length > 0) { state["raisedFindings"] = Json.Encode(submitted.Findings); state["raisedBy"] = $"{node.Id} ({role.Id})"; }
-            else if (!role.Capabilities.Contains(RoleCapability.Write)) { state.Remove("raisedFindings"); state.Remove("raisedBy"); }
         }
         if (node.Type == GraphNodeType.Gate)
         {
@@ -46,8 +45,8 @@ public static class StepBrief
         }
     }
 
-    /// <summary>Seção "ENTRADA DESTA ETAPA" para o agente que vai rodar em <paramref name="node"/>; vazia na primeira etapa.</summary>
-    public static string Build(Manifest manifest, GraphNode node, RoleDefinition role, IReadOnlyDictionary<string, string> state, int visit, SpecDefinition? spec = null)
+    /// <summary>Seção "ENTRADA DESTA ETAPA" para o agente que vai rodar em <paramref name="node"/>; vazia na primeira etapa. Os achados vêm do ledger da spec.</summary>
+    public static string Build(Manifest manifest, GraphNode node, RoleDefinition role, IReadOnlyDictionary<string, string> state, int visit, SpecDefinition? spec = null, IReadOnlyList<LedgerEntry>? open = null)
     {
         if (!state.TryGetValue("node", out var from)) return "";
         var gate = new StringBuilder();
@@ -59,10 +58,7 @@ public static class StepBrief
             if (state.GetValueOrDefault("gatePassed") is { Length: > 0 } passed) gate.Append("Comandos que passaram: ").Append(passed).Append('\n');
             gate.Append('\n');
         }
-        var findings = Findings("ACHADOS ABERTOS DO ÚLTIMO AGENTE", state.GetValueOrDefault("findings"));
-        var raised = state.GetValueOrDefault("raisedBy") is { } raisedBy && state.GetValueOrDefault("raisedFindings") != state.GetValueOrDefault("findings")
-            ? Findings($"ACHADOS LEVANTADOS ANTES POR {raisedBy} (ainda não confirmados como resolvidos por um revisor)", state.GetValueOrDefault("raisedFindings"))
-            : "";
+        var findings = Findings("ACHADOS ABERTOS (ledger da spec; ao confirmar ou persistir um achado, reutilize o mesmo id)", open ?? []);
         var previous = new StringBuilder();
         if (state.TryGetValue("agentNode", out var agentNode))
         {
@@ -93,7 +89,7 @@ public static class StepBrief
         var values = new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["node"] = node.Id, ["visit"] = visit.ToString(System.Globalization.CultureInfo.InvariantCulture), ["from"] = from + gateState,
-            ["gate"] = gate.ToString(), ["findings"] = findings, ["raised"] = raised, ["previous"] = previous.ToString(),
+            ["gate"] = gate.ToString(), ["findings"] = findings, ["previous"] = previous.ToString(),
             ["role"] = role.BaseRole ?? role.Id, ["roleId"] = role.Id,
         };
         // Papel customizado usa stepTask.<id> do manifesto ou o fallback; não herda a tarefa do baseRole (ela contradiria suas instruções).
@@ -106,11 +102,12 @@ public static class StepBrief
 
     private static void Set(Dictionary<string, string> state, string key, string? value) { if (value is null) state.Remove(key); else state[key] = value; }
 
-    private static string Findings(string title, string? json)
+    private static string Findings(string title, IReadOnlyList<LedgerEntry> items)
     {
-        if (Decode<Finding[]>(json) is not { Length: > 0 } items) return "";
+        if (items.Count == 0) return "";
         var sb = new StringBuilder(title).Append('\n');
-        foreach (var f in items) sb.Append($"- [{f.Id}] critério {f.CriterionId}: {Cut(f.Description, FindingChars)}\n  evidência: {Cut(f.Evidence, FindingChars)}\n");
+        foreach (var f in items)
+            sb.Append($"- [{f.Key}] critério {f.CriterionId} (levantado por {f.Source.Split('@')[0]}, visto {f.Occurrences}x): {Cut(f.Description, FindingChars)}\n  evidência: {Cut(f.Evidence.Length > 0 ? f.Evidence : string.Join(", ", f.EvidenceRefs), FindingChars)}\n");
         return sb.Append('\n').ToString();
     }
 

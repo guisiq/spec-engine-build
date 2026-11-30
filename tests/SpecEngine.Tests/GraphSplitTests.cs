@@ -23,7 +23,7 @@ public sealed class GraphSplitTests
             Graphs = [graph, graph with { Id = "special" }], Middleware = [new("invariant-verifier")],
             RoleSets = [new("roles", [new("Implementer", [RoleCapability.Write], ["files.write"], "agent-result-v3", "test"),
                                        new("Analyst", [RoleCapability.Read], ["files.read"], "agent-result-v3", "test")])],
-            Execution = new(ExecutionMode.Graph, graph.Id, automatic),
+            Execution = new(graph.Id, automatic),
             SpecProfiles = new() { ["experiment"] = new([Parent], Graph: "special") },
             Objectives = [new("objective", "Test the hypothesis", "special", [Parent])],
         };
@@ -82,7 +82,6 @@ public sealed class GraphSplitTests
         });
         Assert.All(m.Specs, s => Assert.True(GraphSequence.IsDone(m, s)));
         Assert.Single(store.Journal(), e => e.Kind == "SplitApplied");
-        Assert.Null(store.Read<RunState>(Parent, "state.json"));
         Assert.DoesNotContain("manifest.json", store.Read<GraphCompletion>(Parent, "graph-completion.json")!.Outputs.Keys);
     }
 

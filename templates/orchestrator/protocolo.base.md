@@ -14,7 +14,7 @@ Este documento serve como modelo de autoridade operacional (`protocolo.md`) para
 | `research/<projeto>/carry-forward.md` | Estado consolidado transportado entre iterações | sim |
 | `research/<projeto>/loop/next.json` | Proposta estruturada da próxima iteração | sim |
 | `research/<projeto>/runs/` | Saídas geradas exclusivamente pelos gates (`result.json`, `checkpoint.json`, `progress.json`, `registry.jsonl`, `gate-events.jsonl`) | **não** (fora do snapshot) |
-| `research/<projeto>/orchestrator/`, `specs/`, `plano.md` | Infraestrutura e documentos de autoridade | **não** (exceto via perfil com `authorityWrites`) |
+| `research/<projeto>/orchestrator/`, `specs/`, `plano.md` | Infraestrutura e documentos de autoridade | **não** (`authorityWrites` não é suportado) |
 | `spec-engine-build/` | Código do orquestrador SpecEngine | **não** |
 
 ## 2. Execução e Gates

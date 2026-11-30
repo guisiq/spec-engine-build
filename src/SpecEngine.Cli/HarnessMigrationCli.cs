@@ -8,12 +8,12 @@ public static class HarnessMigrationCli
  {
   if (args.Length == 0 || args[0] is not ("graph-validate" or "run-objective" or "harness-archive" or "reconcile-writes")) return false;
   if (args.Length < 2) throw new ArgumentException("Manifesto obrigatorio.");
-  var original = Engine.Load(args[1]); var manifest = LegacyManifestAdapter.Adapt(original); Engine.Validate(manifest);
+  var manifest = Engine.Load(args[1]); Engine.Validate(manifest);
   switch (args[0])
   {
    case "graph-validate":
     if (args.Length != 2) throw new ArgumentException("Uso: graph-validate <manifest.json>");
-    Console.WriteLine(Json.Encode(new { ok = true, legacy = LegacyManifestAdapter.IsLegacy(original), roleSets = manifest.RoleSets?.Select(set => new { set.Id, roles = set.Roles.Select(role => role.Id) }), graphs = manifest.Graphs?.Select(Topology), objectives = manifest.Objectives, metaPolicy = manifest.MetaPolicy })); return true;
+    Console.WriteLine(Json.Encode(new { ok = true, defaultGraph = manifest.Execution?.DefaultGraph, roleSets = manifest.RoleSets?.Select(set => new { set.Id, roles = set.Roles.Select(role => role.Id) }), graphs = manifest.Graphs?.Select(Topology), objectives = manifest.Objectives, metaPolicy = manifest.MetaPolicy })); return true;
    case "run-objective":
     if (args.Length is not (3 or 4) || args.Length == 4 && args[3] != "--no-web") throw new ArgumentException("Uso: run-objective <manifest.json> <objective-id> [--no-web]");
     var objective = (manifest.Objectives ?? []).SingleOrDefault(item => item.Id == args[2]) ?? throw new InvalidDataException("Objetivo nao declarado: " + args[2] + ".");
@@ -36,31 +36,13 @@ public static class HarnessMigrationCli
      var after = await CompletionCommit.ReconcileWritesAsync(manifest, spec, store, "reconcile-cli", ct);
      store.Event("reconcile-cli", "OwnedWritesReconciledByCli", new { spec = spec.Id, before = before.Length, remaining = after.Length }, spec.Id);
      if (after.Length != 0) throw new InvalidOperationException("Ainda existem escritas pendentes que nao puderam ser reconciliadas sem reexecutar a spec.");
-     var completed = before.Length > 0 && TryComplete(manifest, spec, store);
-     Console.WriteLine(Json.Encode(new { spec = spec.Id, reconciled = before, remaining = after, completed, phase = store.Read<RunState>(spec.Id, "state.json")?.Phase }));
+     Console.WriteLine(Json.Encode(new { spec = spec.Id, reconciled = before, remaining = after, completed = GraphSequence.IsDone(manifest, spec) }));
     }
     return true;
    default: return false;
   }
  }
  private static bool Succeeded(GraphExecutionResult result) => result.NodeResults.LastOrDefault()?.Verdict is Verdict.Pass or null && result.NodeResults.Where(node => node.GateOk.HasValue).All(node => node.GateOk == true);
- private static bool TryComplete(Manifest manifest, SpecDefinition spec, Store store)
- {
-  var state = store.Read<RunState>(spec.Id, "state.json"); if (state?.Phase != Phase.Blocked || state.ContentHash is null || state.ReviewExecutionId is null) return false;
-  var exclusions = (manifest.SnapshotExclude ?? []).Concat(manifest.HashIgnore ?? []).ToArray(); if (Identity.Workspace(manifest.Workspace, exclusions) != state.ContentHash) throw new InvalidOperationException("Conteudo divergiu da identidade revisada; conclusao recusada.");
-  var completedReview = store.Journal().FirstOrDefault(entry => entry.ExecutionId == state.ReviewExecutionId && entry.Kind == "AgentCompleted" && entry.SpecId == spec.Id); if (completedReview is null) return false;
-  var reviewPath = Path.Combine(store.SpecDir(spec.Id), "runs", state.ReviewExecutionId, "result.json"); if (!File.Exists(reviewPath)) return false;
-  var review = Json.Decode<AgentResult>(File.ReadAllText(reviewPath)); if (review.Verdict != Verdict.Pass || review.Findings.Length != 0 || spec.Criteria.Any(c => !review.CoveredCriteria.Contains(c.Id))) return false;
-  var candidates = store.Journal().Where(entry => entry.SpecId == spec.Id && entry.Kind == "AgentCompleted" && (entry.Data.GetProperty("role").GetString() is "Implementer" or "Repairer") && entry.At <= completedReview.At).OrderByDescending(entry => entry.At);
-  AgentResult? implementation = null;
-  foreach (var candidate in candidates) { var path = Path.Combine(store.SpecDir(spec.Id), "runs", candidate.ExecutionId, "result.json"); if (!File.Exists(path)) continue; var result = Json.Decode<AgentResult>(File.ReadAllText(path)); if (result.Verdict == Verdict.Pass && result.Findings.Length == 0 && spec.Criteria.All(c => result.CoveredCriteria.Contains(c.Id))) { implementation = result; break; } }
-  if (implementation is null) return false;
-  Engine.ValidateHandoff(implementation.Handoff, manifest.HandoffHeadings);
-  var handoff = Path.Combine(store.SpecDir(spec.Id), "handoff.md"); Store.Atomic(handoff, implementation.Handoff);
-  var hash = Engine.ContractHash(manifest, spec); store.Write(spec.Id, "done.json", new Completion(spec.Id, state.ContentHash, hash, Identity.FileHash(handoff), state.ReviewExecutionId, DateTimeOffset.UtcNow));
-  store.Event("reconcile-cli", "CompletionReconciled", new { spec = spec.Id, state.ContentHash, reviewExecutionId = state.ReviewExecutionId }, spec.Id);
-  store.Write(spec.Id, "state.json", state with { Phase = Phase.Done, Findings = [], Message = "Conclusao reconciliada apos commit humano identico.", At = DateTimeOffset.UtcNow }); return true;
- }
  private static object Topology(GraphDefinition graph)
  {
   var incoming = graph.Edges.GroupBy(edge => edge.To).ToDictionary(group => group.Key, group => group.Count(), StringComparer.Ordinal); var queue = new Queue<string>(graph.Nodes.Where(node => !incoming.ContainsKey(node.Id)).Select(node => node.Id)); var ordered = new List<string>(); var degrees = graph.Nodes.ToDictionary(node => node.Id, node => incoming.GetValueOrDefault(node.Id), StringComparer.Ordinal);

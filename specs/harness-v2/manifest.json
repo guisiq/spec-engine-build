@@ -393,7 +393,6 @@
     "report",
     "templates/orchestrator"
   ],
-  "maxAttempts": 8,
   "contextChars": 240000,
   "agentTimeoutSeconds": 2400,
   "model": "mai-code-2",
@@ -450,23 +449,8 @@
     }
   ],
   "creditBudget": 400,
-  "analyzeEvery": 2,
-  "maxAnalystRuns": 4,
-  "repairPromotionAfter": 0,
-  "snapshotExclude": [
-    ".spec-engine",
-    "src/SpecEngine/bin",
-    "src/SpecEngine/obj",
-    "src/SpecEngine.Cli/bin",
-    "src/SpecEngine.Cli/obj",
-    "tests/SpecEngine.Tests/bin",
-    "tests/SpecEngine.Tests/obj",
-    "report/server/bin",
-    "report/server/obj"
-  ],
   "addendumTimeoutSeconds": 300,
   "maxToolCalls": 400,
-  "analystTunedAfter": 3,
   "autoCommit": true,
   "specProfiles": {
     "arquitetura-complexa": {

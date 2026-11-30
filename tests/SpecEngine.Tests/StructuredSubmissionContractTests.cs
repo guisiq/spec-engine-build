@@ -21,6 +21,31 @@ public sealed class StructuredSubmissionContractTests
   Assert.Throws<InvalidDataException>(()=>AgentSubmission.Parse(payload,spec,Role.Architect));
   Assert.Equal(Verdict.Pass,AgentSubmission.Parse(payload,spec,Role.Architect,allowPartialPass:true).Verdict);
  }
+ [Fact] public async Task GraphCollectsTypedSubmitAndFileErrorsInTheSameRetry()
+ {
+  using var f = new Fixture(); var m = DefaultGraph.Apply(f.Manifest); var calls = 0;
+  var runner = new FakeRunner((request, _) =>
+  {
+   var submit = new SpecEngine.Cli.CopilotSubmission(request.Spec, request.Role, graphValidatesResult: request.GraphValidatesResult);
+   if (++calls == 1)
+   {
+    Assert.Throws<InvalidDataException>(() => submit.SubmitElement(E("""{"verdict":"Pass","summary":"ok","findings":[],"handoff":"ok"}""")));
+    submit.Submit(new(Verdict.Pass,"ok",["X"],[],"feito", [new(MemoryKind.Fact,"estado",[new("spec.md","inválido")])]));
+   }
+   else
+   {
+    if (calls == 2)
+    {
+     Assert.Equal(Role.Implementer, request.Role); Assert.Contains("coveredCriteria: X", request.Context);
+     Assert.Contains("citado=inválido; atual=" + Identity.FileHash(Path.Combine(f.Root, "spec.md")), request.Context);
+    }
+    submit.Submit(new(Verdict.Pass,"ok",["C1"],[],"feito"));
+   }
+   return Task.FromResult(submit.Complete(new(null,"test")));
+  });
+  var result = await new GraphExecutor(runner, new FakeVerifier()).ExecuteAsync(m, DefaultGraph.Id, m.Specs[0], default);
+  Assert.Equal(new[]{"implement","implement","verify","review","final_verify","done"}, result.VisitedNodes);
+ }
  [Fact] public async Task StructuredObjectsAndArraysReachDecisionBrokerIntact()
  {
   using var f=new Fixture();var broker=new ToolBroker(f.Manifest,f.Manifest.Specs[0],Role.Implementer,new Store(f.Root),"array",new RuleDecisionEngine());var args=JsonSerializer.SerializeToElement(new{state="estado\n{\"x\":1}",questions=new[]{new{name="q1",kind="Binary",question="É seguro?",options=new[]{"sim","não"}}},contextRefs=new[]{"src/a"},policyVersion="v1"});var result=Json.Decode<JsonElement>(await broker.CallStructuredAsync("decision.batch",args,default));Assert.Single(result.EnumerateArray());

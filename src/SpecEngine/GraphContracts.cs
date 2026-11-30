@@ -10,14 +10,42 @@ public sealed record RoleDefinition(string Id, RoleCapability[] Capabilities, st
     public string? Instructions(string workspace) => Prompt?.Value ?? (PromptTemplateRef is { } path ? File.ReadAllText(Path.Combine(workspace, path)) : null);
 }
 public sealed record RoleSetDefinition(string Id, RoleDefinition[] Roles, string? Extends = null);
+/// <summary>Contexto entregue ao validador de um schema de saída registrado.</summary>
+public sealed record OutputSchemaContext(string Handoff, string Workspace, Manifest? Manifest, GraphDefinition? Graph, SpecDefinition? Spec);
+
+/// <summary>
+/// Registro de schemas de saída dos papéis. O schema padrão (<see cref="Default"/>) é validado pelo invariant-verifier;
+/// plugins registram schemas adicionais com seu próprio validador sem editar este arquivo.
+/// </summary>
 public static class OutputSchemaRegistry
 {
-    private static readonly HashSet<string> Known = new(["agent-result-v3", "harness-optimization-proposal-v1"], StringComparer.Ordinal);
-    public static bool Contains(string id) => Known.Contains(id);
+    public const string Default = "agent-result-v3";
+    public const string HarnessProposal = "harness-optimization-proposal-v1";
+    private static readonly object Sync = new();
+    private static readonly Dictionary<string, Action<OutputSchemaContext>> Validators = new(StringComparer.Ordinal)
+    {
+        [Default] = _ => { },
+        [HarnessProposal] = context => ValidateHarnessProposal(context.Handoff, context.Workspace, context.Manifest, context.Graph, context.Spec),
+    };
+
+    public static void Register(string id, Action<OutputSchemaContext> validator)
+    {
+        if (string.IsNullOrWhiteSpace(id)) throw new ArgumentException("Schema de saida exige identificador.", nameof(id));
+        lock (Sync) Validators[id] = validator;
+    }
+
+    public static bool Contains(string id) { lock (Sync) return Validators.ContainsKey(id); }
+
     public static void Validate(string schemaId, string handoff, string workspace, Manifest? manifest = null, GraphDefinition? graph = null, SpecDefinition? spec = null)
     {
-        if (!Known.Contains(schemaId)) throw new InvalidDataException($"Schema de saida desconhecido: {schemaId}.");
-        if (schemaId != "harness-optimization-proposal-v1") return;
+        Action<OutputSchemaContext>? validator;
+        lock (Sync) Validators.TryGetValue(schemaId, out validator);
+        if (validator is null) throw new InvalidDataException($"Schema de saida desconhecido: {schemaId}.");
+        validator(new(handoff, workspace, manifest, graph, spec));
+    }
+
+    private static void ValidateHarnessProposal(string handoff, string workspace, Manifest? manifest, GraphDefinition? graph, SpecDefinition? spec)
+    {
         HarnessOptimizationProposalOutput proposal;
         try { proposal = Json.Decode<HarnessOptimizationProposalOutput>(handoff); }
         catch (JsonException ex) { throw new InvalidDataException("Handoff invalido para harness-optimization-proposal-v1: estrutura ou tipo incompatível.", ex); }

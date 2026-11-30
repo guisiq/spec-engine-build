@@ -47,98 +47,24 @@ public class EngineTests
 
     private const string Handoff = "## Contracts implemented\nOk\n## Public API\nOk\n## Decisions\nOk\n## Tests and gates\nOk\n## Known limitations\nOk";
     private static AgentResult Pass => new(Verdict.Pass, "ok", ["C1"], [], Handoff);
-    [Fact] public async Task CompletionRequiresIndependentReviewAndStableContent()
+    private static Manifest Applied(Fixture f) { var m = DefaultGraph.Apply(f.Manifest); Engine.Validate(m); return m; }
+    [Fact] public async Task DefaultGraphRunsIndependentReviewAndPersistsCompletion()
     {
-        using var f = new Fixture(); var roles = new List<Role>();
+        using var f = new Fixture(); var roles = new List<Role>(); var m = Applied(f);
         var runner = new FakeRunner((r, _) => { roles.Add(r.Role); return Task.FromResult(Pass); });
-        var state = await new Engine(runner, new FakeVerifier()).RunAsync(f.Manifest, "001", "V1", default);
-        Assert.Equal(Phase.Done, state.Phase); Assert.Equal(new[] { Role.Implementer, Role.Reviewer }, roles);
-        File.WriteAllText(Path.Combine(f.Root, "src", "new.cs"), "changed");
-        await Assert.ThrowsAsync<InvalidOperationException>(() => new Engine(runner, new FakeVerifier()).RunAsync(f.Manifest, "001", "V1", default));
+        var result = await GraphSequence.RunAsync(m, m.Specs[0], new GraphExecutor(runner, new FakeVerifier()), default);
+        Assert.Equal("done", result!.TerminalNode); Assert.Equal(new[] { Role.Implementer, Role.Reviewer }, roles);
+        Assert.True(GraphSequence.IsDone(m, m.Specs[0]));
+        Assert.Null(await GraphSequence.RunAsync(m, m.Specs[0], new GraphExecutor(runner, new FakeVerifier()), default));
+        Assert.Equal(2, roles.Count);
     }
-    [Fact] public async Task LegacyCompletionAllowsUnchangedSpecAndDependencyWithoutRewritingProof()
+    [Fact] public async Task FailedGateExhaustsVisitsWithoutCompletion()
     {
-        using var f = new Fixture();
-        var first = f.Manifest.Specs[0];
-        var m = f.Manifest with
-        {
-            Specs = [first, first with { Id = "002", Dependencies = ["001"] }],
-            Verification = [.. f.Manifest.Verification, new("optional", "dotnet", ["--info"], Required: false)]
-        };
-        var store = new Store(f.Root); var proof = WriteLegacyCompletion(store, m);
-        var proofPath = Path.Combine(store.SpecDir(first.Id), "done.json"); var original = File.ReadAllText(proofPath);
-        var roles = new List<Role>(); var logs = new List<string>();
-        var runner = new FakeRunner((r, _) => { roles.Add(r.Role); return Task.FromResult(Pass); });
-        var engine = new Engine(runner, new FakeVerifier()) { Log = logs.Add };
-        Assert.Equal(Phase.Done, (await engine.RunAsync(m, first.Id, first.Scope, default)).Phase);
-        Assert.Empty(roles);
-        Assert.Equal(Phase.Done, (await engine.RunAsync(m, "002", first.Scope, default)).Phase);
-        Assert.Equal(new[] { Role.Implementer, Role.Reviewer }, roles);
-        Assert.Equal(original, File.ReadAllText(proofPath));
-        Assert.Equal(proof, store.Read<Completion>(first.Id, "done.json"));
-        Assert.Equal(Engine.ContractHash(m, m.Specs[1]), store.Read<Completion>("002", "done.json")!.ManifestHash);
-        Assert.Contains(store.Journal(), entry => entry.Kind == "LegacyCompletionContractAccepted" && entry.SpecId == first.Id);
-        Assert.Contains(logs, line => line.Contains("formato legado", StringComparison.Ordinal));
-    }
-    [Theory]
-    [InlineData("stage")]
-    [InlineData("hash-ignore")]
-    [InlineData("gate")]
-    [InlineData("spec")]
-    [InlineData("handoff")]
-    [InlineData("content")]
-    [InlineData("policy")]
-    public async Task LegacyCompletionRejectsChangedSemanticsOrTamperedEvidence(string change)
-    {
-        using var f = new Fixture();
-        var first = f.Manifest.Specs[0];
-        var m = f.Manifest with
-        {
-            Specs = [first, first with { Id = "002", Dependencies = ["001"] }],
-            Verification = [.. f.Manifest.Verification, new("optional", "dotnet", ["--info"], Required: false)]
-        };
-        var store = new Store(f.Root);
-        var proof = WriteLegacyCompletion(store, m, change == "policy" ? "engine-policy-v2" : Engine.PolicyVersion);
-        m = change switch
-        {
-            "stage" => m with { Verification = m.Verification.Select(v => v.Id == "optional" ? v with { Stage = GateStage.Heavy } : v).ToArray() },
-            "hash-ignore" => m with { HashIgnore = ["src/ignored.cs"] },
-            "gate" => m with { Verification = [m.Verification[0] with { Arguments = ["--info"] }, m.Verification[1]] },
-            "spec" => m with { Specs = [first with { Criteria = [first.Criteria[0] with { Description = "Changed" }] }, m.Specs[1]] },
-            _ => m
-        };
-        if (change == "handoff") File.WriteAllText(Path.Combine(store.SpecDir(first.Id), "handoff.md"), "tampered");
-        if (change == "content") File.WriteAllText(Path.Combine(f.Root, "src", "new.cs"), "changed");
-        var calls = 0;
-        var engine = new Engine(new FakeRunner((_, _) => { calls++; return Task.FromResult(Pass); }), new FakeVerifier());
-        await Assert.ThrowsAsync<InvalidOperationException>(() => engine.RunAsync(m, change == "content" ? first.Id : "002", first.Scope, default));
-        Assert.Equal(0, calls);
-        Assert.Equal(proof, store.Read<Completion>(first.Id, "done.json"));
-        Assert.DoesNotContain(store.Journal(), entry => entry.Kind == "LegacyCompletionContractAccepted");
-    }
-    private static Completion WriteLegacyCompletion(Store store, Manifest m, string policyVersion = Engine.PolicyVersion)
-    {
-        var spec = m.Specs[0];
-        var verification = m.Verification.Select(v => new { v.Id, v.FileName, v.Arguments, v.TimeoutSeconds, v.Required }).ToArray();
-        var hash = Identity.Text(Json.Encode(new { m.AuthorityFiles, Verification = verification, m.WritableRoots, m.HandoffHeadings, spec, PolicyVersion = policyVersion }));
-        var handoff = Path.Combine(store.SpecDir(spec.Id), "handoff.md"); File.WriteAllText(handoff, Handoff);
-        var proof = new Completion(spec.Id, Identity.Workspace(m.Workspace), hash, Identity.FileHash(handoff), "legacy-review", DateTimeOffset.UtcNow);
-        store.Write(spec.Id, "done.json", proof);
-        store.Write(spec.Id, "state.json", new RunState(spec.Id, Phase.Done, 1, proof.ContentHash, proof.ReviewExecutionId, [], "Completed by legacy runner", proof.At));
-        return proof;
-    }
-    [Fact] public async Task ReviewerMutationCannotPass()
-    {
-        using var f = new Fixture();
-        var runner = new FakeRunner((r, _) => { if (r.Role == Role.Reviewer) File.WriteAllText(Path.Combine(f.Root, "src", "x"), "bad"); return Task.FromResult(Pass); });
-        var state = await new Engine(runner, new FakeVerifier()).RunAsync(f.Manifest, "001", "V1", default);
-        Assert.Equal(Phase.Blocked, state.Phase); Assert.False(File.Exists(Path.Combine(f.Root, ".spec-engine/specs/001/done.json")));
-    }
-    [Fact] public async Task FailedGateExhaustsBudgetWithoutDone()
-    {
-        using var f = new Fixture(); var runner = new FakeRunner((_, _) => Task.FromResult(Pass));
-        var state = await new Engine(runner, new FakeVerifier(true)).RunAsync(f.Manifest with { MaxAttempts = 2 }, "001", "V1", default);
-        Assert.Equal(2, state.Attempts); Assert.Equal(Phase.Blocked, state.Phase);
+        using var f = new Fixture(); var m = Applied(f); var calls = 0;
+        m = m with { Graphs = [m.Graphs![0] with { MaxVisits = 2 }] };
+        var runner = new FakeRunner((_, _) => { calls++; return Task.FromResult(Pass); });
+        await Assert.ThrowsAsync<InvalidOperationException>(() => GraphSequence.RunAsync(m, m.Specs[0], new GraphExecutor(runner, new FakeVerifier(true)), default));
+        Assert.Equal(2, calls); Assert.False(GraphSequence.IsDone(m, m.Specs[0]));
     }
     [Fact] public async Task BrokerRejectsTraversalAuthorityAndReviewerWrites()
     {
@@ -185,23 +111,11 @@ public class EngineTests
                     .CallAsync("files.write", Json.Encode(new { path = files[0], content = "forbidden" }), default));
     }
 
-    [Fact] public async Task ProfileAuthorityWritesReleaseOnlyListedAuthorityFilesForProfileSpecs()
+    [Fact] public void SpecProfileAuthorityWritesIsRejected()
     {
-        using var f = new Fixture();
-        var spec = f.Manifest.Specs[0];
+        using var f = new Fixture(); var spec = f.Manifest.Specs[0];
         var m = f.Manifest with { SpecProfiles = new() { ["replanejamento"] = new([spec.Id], AuthorityWrites: ["authority.md"]) } };
-        Engine.Validate(m);
-        await new ToolBroker(m, spec, Role.Implementer, new Store(f.Root), "impl")
-            .CallAsync("files.write", Json.Encode(new { path = "authority.md", content = "emenda" }), default);
-        Assert.Equal("emenda", File.ReadAllText(Path.Combine(f.Root, "authority.md")));
-        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => new ToolBroker(m, spec, Role.Implementer, new Store(f.Root), "impl")
-            .CallAsync("files.write", Json.Encode(new { path = "spec.md", content = "x" }), default));
-        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => new ToolBroker(m, spec with { Id = "002" }, Role.Implementer, new Store(f.Root), "other")
-            .CallAsync("files.write", Json.Encode(new { path = "authority.md", content = "x" }), default));
-        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => new ToolBroker(m, spec, Role.Reviewer, new Store(f.Root), "rev")
-            .CallAsync("files.write", Json.Encode(new { path = "authority.md", content = "x" }), default));
-        Assert.Equal(Engine.ContractHash(f.Manifest, spec), Engine.ContractHash(m, spec));
-        Assert.Throws<InvalidDataException>(() => Engine.Validate(m with { SpecProfiles = new() { ["x"] = new([spec.Id], AuthorityWrites: ["spec.md"]) } }));
+        Assert.Contains("authorityWrites", Assert.Throws<InvalidDataException>(() => Engine.Validate(m)).Message);
     }
 
     [Fact] public async Task SequencePlansDependenciesFirstAndSkipsDoneSpecs()
@@ -212,10 +126,10 @@ public class EngineTests
         Assert.Equal(["002"], SpecSequence.Plan(m, "V1", "002", "002").Select(s => s.Id));
         Assert.Throws<InvalidOperationException>(() => SpecSequence.Plan(m, "V1", "003", "001"));
         Assert.Throws<InvalidOperationException>(() => SpecSequence.Plan(m with { Specs = [c with { Dependencies = ["001"] }] }, "V1"));
-        var store = new Store(f.Root);
-        Assert.False(SpecSequence.IsDone(store, "001"));
-        await new Engine(new FakeRunner((_, _) => Task.FromResult(Pass)), new FakeVerifier()).RunAsync(b, "001", "V1", default);
-        Assert.True(SpecSequence.IsDone(store, "001"));
+        var applied = Applied(f);
+        Assert.False(GraphSequence.IsDone(applied, applied.Specs[0]));
+        await GraphSequence.RunAsync(applied, applied.Specs[0], new GraphExecutor(new FakeRunner((_, _) => Task.FromResult(Pass)), new FakeVerifier()), default);
+        Assert.True(GraphSequence.IsDone(applied, applied.Specs[0]));
     }
     [Fact] public async Task VerifyLastExposesRedactedGateErrors()
     {
@@ -235,11 +149,6 @@ public class EngineTests
         Assert.False(p.CanLoad(sample with { FreeBytes = 2_000_000_000 }, 2_000_000_000));
         Assert.True(p.CanLoad(sample, 500_000_000));
         Assert.Equal(0, p.Allowance(sample with { FreeBytes = 100 }));
-    }
-    [Fact] public void MandatoryContextNeverSilentlyTruncates()
-    {
-        using var f = new Fixture(); File.WriteAllText(Path.Combine(f.Root, "authority.md"), new string('a', 5000));
-        Assert.Throws<InvalidDataException>(() => ContextAssembler.Build(f.Manifest with { ContextChars = 1024 }, f.Manifest.Specs[0], new Store(f.Root), []));
     }
     [Fact] public void StaleMemoryIsExcluded()
     {
