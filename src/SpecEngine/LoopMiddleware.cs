@@ -22,11 +22,13 @@ public sealed class LoopContext
   if (proposals is null || proposals.Length == 0) return [];
   if (!ReferenceEquals(proposals, checkedProposals))
   {
-   checkedMemories = (Catalog ?? new MemoryCatalog(Store, Manifest)).Check(Spec.Id, Role?.Id ?? Node.Id, RunId, proposals, Workspace, new(hashIgnore, Manifest.AppendOnlySources), Graph.Id);
+   checkedMemories = EvaluateMemories(proposals, hashIgnore);
    checkedProposals = proposals;
   }
   return checkedMemories;
  }
+ internal CheckedMemory[] EvaluateMemories(MemoryProposal[]? proposals, string[]? hashIgnore) => proposals is null || proposals.Length == 0 ? []
+  : (Catalog ?? new MemoryCatalog(Store, Manifest)).Check(Spec.Id, Role?.Id ?? Node.Id, RunId, proposals, Workspace, new(hashIgnore, Manifest.AppendOnlySources), Graph.Id);
  public Finding[] AuthorCorrections { get; set; } = [];
  public CommandResult[]? GateResults { get; set; }
  public LoopOutcome Outcome { get; set; } = LoopOutcome.Active;
@@ -43,7 +45,8 @@ public sealed class LoopMiddlewarePipeline
 {
  readonly ILoopMiddleware[] items;
  public LoopMiddlewarePipeline(IEnumerable<ILoopMiddleware> items)=>this.items=items.ToArray();
- internal bool ValidatesAgentResult => items.Any(item => item is InvariantVerifierMiddleware);
+ /// <summary>Invariantes do grafo expostas ao engine_submit; null quando o grafo não as verifica e o envio usa o contrato padrão.</summary>
+ internal Func<AgentResult, string[]>? ResultCheck(LoopContext c) => items.OfType<InvariantVerifierMiddleware>().FirstOrDefault() is { } verifier ? result => verifier.Precheck(c, result) : null;
  public static LoopMiddlewarePipeline From(Manifest manifest,GraphDefinition? graph=null)=>new(LoopMiddlewareRegistry.Build(manifest,graph));
  public async Task BeforeAsync(LoopContext c,CancellationToken ct){foreach(var m in items){await m.OnBeforeNodeAsync(c,ct);if(c.Outcome!=LoopOutcome.Active)break;}Journal(c,"MiddlewareBefore");}
  public async Task AfterAsync(LoopContext c,CancellationToken ct){foreach(var m in items.Reverse())await m.OnAfterNodeAsync(c,ct);Journal(c,"MiddlewareAfter");}

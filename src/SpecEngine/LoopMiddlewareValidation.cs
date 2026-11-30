@@ -7,10 +7,7 @@ public sealed class InvariantVerifierMiddleware(LoopMiddlewareDefinition definit
  public Task OnAfterNodeAsync(LoopContext c, CancellationToken ct)
  {
   if (c.Node.Type != GraphNodeType.Agent || c.AgentResult is not { } result) return Task.CompletedTask;
-  // Os títulos obrigatórios formam o contrato do handoff de quem escreve; papéis somente leitura (revisor) não o substituem.
-  var headings = c.Role is { } role && !role.Capabilities.Contains(RoleCapability.Write) ? null : c.Manifest.HandoffHeadings;
-  var memories = c.CheckMemories(result.Memories, hashIgnore);
-  c.AuthorCorrections = Findings(c.Workspace, c.Spec, result, headings, c.Role?.OutputSchemaId, c.Manifest, c.Graph, c.Role?.Id is "Architect" or "Analyst", memories);
+  c.AuthorCorrections = Findings(c, result, c.CheckMemories(result.Memories, hashIgnore));
   if (c.AuthorCorrections.Length > 0)
   {
    c.AgentResult = result with { Verdict = Verdict.Repair, Findings = [.. result.Findings, .. c.AuthorCorrections] };
@@ -18,6 +15,14 @@ public sealed class InvariantVerifierMiddleware(LoopMiddlewareDefinition definit
     c.Store.Event(c.RunId, "InvariantRejected", new { node = c.Node.Id, finding.Id, finding.CriterionId, finding.Description }, c.Spec.Id);
   }
   return Task.CompletedTask;
+ }
+ /// <summary>Mesmas invariantes do pós-nó, avaliadas no engine_submit para o autor corrigir na própria sessão, sem gastar outra chamada do nó.</summary>
+ public string[] Precheck(LoopContext c, AgentResult result) => [.. Findings(c, result, c.EvaluateMemories(result.Memories, hashIgnore)).Select(f => f.Description)];
+ Finding[] Findings(LoopContext c, AgentResult result, CheckedMemory[] memories)
+ {
+  // Os títulos obrigatórios formam o contrato do handoff de quem escreve; papéis somente leitura (revisor) não o substituem.
+  var headings = c.Role is { } role && !role.Capabilities.Contains(RoleCapability.Write) ? null : c.Manifest.HandoffHeadings;
+  return Findings(c.Workspace, c.Spec, result, headings, c.Role?.OutputSchemaId, c.Manifest, c.Graph, c.Role?.Id is "Architect" or "Analyst", memories);
  }
  public Finding[] Validate(string workspace, SpecDefinition spec, AgentResult result, string[]? headings = null, string? outputSchemaId = OutputSchemaRegistry.Default, Manifest? manifest = null, GraphDefinition? graph = null, bool allowPartialPass = false)
  {

@@ -61,7 +61,7 @@ public sealed record SubspecProposal(string Id, string Title, string Goal, strin
 public sealed record SplitProposal(string Parent, string Rationale, string[] Metrics, SubspecProposal[] Subspecs, string[]? ParentKeeps = null);
 public sealed record AgentUsage(decimal? AiCredits, string Source, string? Error = null);
 public sealed record AgentResult(Verdict Verdict, string Summary, string[] CoveredCriteria, Finding[] Findings, string Handoff, MemoryProposal[]? Memories = null, ProgressNote? Progress = null, VerifyAddendumRequest[]? VerifyAddenda = null, SplitProposal? Split = null, AgentUsage? Usage = null);
-public sealed record AgentRequest(string ExecutionId, Role Role, SpecDefinition Spec, string Context, string Workspace, RoleSettings? Settings = null, bool GraphValidatesResult = false);
+public sealed record AgentRequest(string ExecutionId, Role Role, SpecDefinition Spec, string Context, string Workspace, RoleSettings? Settings = null, Func<AgentResult, string[]>? ResultCheck = null);
 public interface IAgentRunner { Task<AgentResult> RunAsync(AgentRequest request, ToolBroker tools, CancellationToken ct); }
 public sealed record CommandResult(string Id, int ExitCode, bool TimedOut, string Output, long ElapsedMs);
 public interface IVerifier { Task<CommandResult[]> VerifyAsync(Manifest manifest, CancellationToken ct); }

@@ -61,6 +61,17 @@ public sealed class TaskLedger
             Save();
         }
     }
+    /// <summary>Move os achados abertos de <paramref name="from"/> para <paramref name="to"/>, preservando as chaves, para que o próximo nó do grafo os receba e resolva.</summary>
+    public void Transfer(string from, string to, string evidenceRef, string descriptionPrefix = "")
+    {
+        lock (sync)
+        {
+            var now = DateTimeOffset.UtcNow;
+            foreach (var e in entries.Values.Where(e => e.Status == FindingStatus.Open && e.Source == from).ToArray())
+                entries[e.Key] = e with { Source = to, Description = descriptionPrefix + e.Description, UpdatedAt = now, EvidenceRefs = e.EvidenceRefs.Append(evidenceRef).Distinct().TakeLast(8).ToArray() };
+            Save();
+        }
+    }
     /// <summary>Completion closes every entry with the evidence of the passing review/final verification.</summary>
     public void ResolveAll(string evidenceRef)
     {

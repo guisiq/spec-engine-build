@@ -127,10 +127,13 @@ public sealed class GraphExecutor(IAgentRunner agents, IVerifier verifier, IGrap
                         : (node.MaxVisits ?? graph.MaxVisits) is { } limitVisits && visit >= limitVisits ? "maxVisits"
                         : node.MaxCalls is null && node.MaxVisits is null && graph.MaxVisits is null && pendingCorrections.Length > 0 ? "tentativa de correção" : null;
                     if (exhausted is null) TakeEdge(new(current, current), "author-correction");
-                    else if (NextEdge(visit) is { } terminal && graph.TerminalNodes.Contains(terminal.To) && terminal.To != "done" && nodes[terminal.To].Type == GraphNodeType.Decision)
+                    else if (NextEdge(visit) is { } fallback && fallback.To != "done")
                     {
-                        rejectedSubmission = null;
-                        TakeEdge(terminal, "author-correction-limit");
+                        // Sem nova chamada ao autor, o lote segue pela aresta de Repair do manifesto como achados de domínio do nó.
+                        var (findingSource, _) = FindingSource(context.Role!, depth, nodePath);
+                        ledger.Transfer(authorSource, findingSource, evidenceRef, $"Handoff de '{current}' rejeitado ({exhausted}): ");
+                        input["findingSource"] = findingSource; rejectedSubmission = null; Publish(input, node, verdict, null, gateOk, exitCode);
+                        TakeEdge(fallback, "author-correction-limit");
                     }
                     else throw new InvalidOperationException($"No '{current}' atingiu {exhausted} com handoff inválido; correções pendentes no ledger.");
                     continue;
@@ -202,7 +205,7 @@ public sealed class GraphExecutor(IAgentRunner agents, IVerifier verifier, IGrap
                             traces.Buffer(manifest, spec, runId, "ContextPack", new { graph = graph.Id, node = node.Id, nodePath, role = definition.Id, pack.Report }, graph.Id, nodePath);
                         }
                         prompt = brief + prompt; Invoked(settings.Model, settings.MaxAiCredits);
-                        value = await agents.RunAsync(new(runId, legacy, spec, prompt, manifest.Workspace, Settings: settings, GraphValidatesResult: pipeline.ValidatesAgentResult), broker, ct);
+                        value = await agents.RunAsync(new(runId, legacy, spec, prompt, manifest.Workspace, Settings: settings, ResultCheck: pipeline.ResultCheck(context)), broker, ct);
                         var charge = CreditLedger.Charge(store, spec.Id, agentId, settings, settings.MaxAiCredits, value.Usage); budget.Spend(charge.Charged); traces.AddCredits(runId, charge.Charged);
                     }
                     var after = canWrite ? SnapshotWritableRoots(context.Workspace, manifest, spec, graph.HashIgnore ?? manifest.HashIgnore) : null; var changedFiles = canWrite ? Identity.Changed(before!, after!) : []; var fileDiffs = canWrite ? changedFiles.Select(path => new { path, beforeHash = before!.GetValueOrDefault(path), afterHash = after!.GetValueOrDefault(path) }).ToArray() : [];

@@ -39,6 +39,24 @@ public sealed class MiddlewareGraphTests
   Assert.Equal("defeito real",Assert.Single(new TaskLedger(store, manifest.Specs[0]).Open).Description);
  }
 
+ [Fact] public async Task ExhaustedAuthorHandsWholeBatchToManifestRepairEdge()
+ {
+  using var f=new Fixture();var graph=new GraphDefinition("escalate","r","agent",["done"],[new("agent",GraphNodeType.Agent,Role:"Implementer",MaxCalls:1),new("fix",GraphNodeType.Agent,Role:"Repairer"),new("done",GraphNodeType.Decision)],[new("agent","done",1,new(Verdict:Verdict.Pass)),new("agent","fix"),new("fix","done")]);
+  var manifest=f.Manifest with {RoleSets=[new("r",[Writer,Writer with {Id="Repairer"}])],Graphs=[graph],Middleware=[new("invariant-verifier")]};
+  var hash=Identity.FileHash(Path.Combine(f.Root,"spec.md")); var nodes=new List<string>();
+  var runner=new CustomGraphRunner((request,_)=>
+  {
+   nodes.Add(request.Node.Id);
+   if (request.Node.Id=="agent") return Task.FromResult(Pass with { Memories = [new(MemoryKind.Fact, "rejeitada", [new("spec.md", "not-computed"), new("missing.md","bad")])] });
+   Assert.Contains("Handoff de 'agent' rejeitado (maxCalls): memories[0]: SHA-256 divergente: spec.md; citado=not-computed; atual="+hash, request.Prompt);
+   Assert.Contains("Handoff de 'agent' rejeitado (maxCalls): memories[0]: Fonte inexistente: missing.md", request.Prompt);
+   return Task.FromResult(Pass);
+  });
+  var result=await new GraphExecutor(new FakeRunner((_,_)=>throw new Exception()),new FakeVerifier(),runner).ExecuteAsync(manifest,graph.Id,manifest.Specs[0],default);
+  Assert.Equal(new[]{"agent","fix","done"},result.VisitedNodes); Assert.Equal(new[]{"agent","fix"},nodes);
+  var store=new Store(f.Root); Assert.Empty(new MemoryCatalog(store, manifest).Records); Assert.Empty(new TaskLedger(store, manifest.Specs[0]).Open);
+ }
+
  [Fact] public async Task CallLimitStopsInvalidTerminalHandoffAndResumeReturnsFeedbackToAuthor()
  {
   using var f = new Fixture(); var graph = AgentOnlyGraph() with { Nodes = [new("agent", GraphNodeType.Agent, Role: "Implementer", MaxCalls: 1)], HashIgnore = ["spec.md"] };

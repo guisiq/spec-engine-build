@@ -225,6 +225,14 @@ saídas são aceitas quando registradas por outra spec concluída. Após uma
 interrupção, escritas não confirmadas ou mudanças sem conclusão exigem revisão
 antes de retomar.
 
+Antes disso, o próprio `engine_submit` avalia as mesmas invariantes do
+`invariant-verifier` (mesma função, sem estado próprio): se houver violação
+(ex.: um dígito trocado ao copiar o SHA-256 de `files.read`), o envio fica
+registrado, mas a ferramenta devolve ao agente a lista completa (com o hash
+atual) como falha, e ele reenvia na **mesma sessão**, sem gastar `maxCalls`
+nem limite de papel; vale o último envio. Se o agente não reenviar, o envio
+registrado segue para o pós-nó abaixo.
+
 Se a resposta de um agente viola o contrato (por exemplo, duas fontes com SHA-256
 incorreto e um `supersedes` inexistente), o `invariant-verifier` registra todos os
 achados independentes da resposta no ledger. O **mesmo nó** recebe a lista e o
@@ -233,9 +241,12 @@ publicar memórias, adendos ou divisões daquele envio. A nova chamada conta par
 os limites do nó e do papel e para o orçamento. Sem `maxCalls` nem `maxVisits`
 efetivos, há uma única tentativa automática de correção. Um `Repair` válido
 (defeito no trabalho, não na resposta) continua pela aresta normal do grafo.
-Ao esgotar as tentativas do handoff, o grafo pode tomar a sua aresta de
-rejeição se ela levar diretamente a uma decisão terminal sem sucesso; caso
-contrário interrompe o nó com os achados disponíveis para retomada.
+Ao esgotar as tentativas do handoff (por exemplo, nó com `maxCalls: 1`), o lote
+passa a ser achado de domínio do nó (`write`/`review`) e o grafo segue a aresta
+que o manifesto define para `Repair` (ex.: `implement → repair`), entregando
+todos os achados de uma vez ao próximo agente; o envio rejeitado continua sem
+ser publicado. Sem aresta aplicável (ou se ela levar a `done`), o nó é
+interrompido com os achados disponíveis para retomada.
 
 Uma fonte ausente é identificada pelo caminho; para hash divergente são
 informados o SHA-256 citado e o atual. Fontes de memória usam a mesma política

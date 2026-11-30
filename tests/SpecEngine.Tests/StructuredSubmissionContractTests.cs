@@ -26,11 +26,12 @@ public sealed class StructuredSubmissionContractTests
   using var f = new Fixture(); var m = DefaultGraph.Apply(f.Manifest); var calls = 0;
   var runner = new FakeRunner((request, _) =>
   {
-   var submit = new SpecEngine.Cli.CopilotSubmission(request.Spec, request.Role, graphValidatesResult: request.GraphValidatesResult);
+   var submit = new SpecEngine.Cli.CopilotSubmission(request.Spec, request.Role, resultCheck: request.ResultCheck);
    if (++calls == 1)
    {
     Assert.Throws<InvalidDataException>(() => submit.SubmitElement(E("""{"verdict":"Pass","summary":"ok","findings":[],"handoff":"ok"}""")));
-    submit.Submit(new(Verdict.Pass,"ok",["X"],[],"feito", [new(MemoryKind.Fact,"estado",[new("spec.md","inválido")])]));
+    var inSession = Assert.Throws<InvalidDataException>(() => submit.Submit(new(Verdict.Pass,"ok",["X"],[],"feito", [new(MemoryKind.Fact,"estado",[new("spec.md","inválido")])])));
+    Assert.Contains("coveredCriteria: X", inSession.Message); Assert.Contains("citado=inválido; atual=", inSession.Message);
    }
    else
    {
@@ -45,6 +46,27 @@ public sealed class StructuredSubmissionContractTests
   });
   var result = await new GraphExecutor(runner, new FakeVerifier()).ExecuteAsync(m, DefaultGraph.Id, m.Specs[0], default);
   Assert.Equal(new[]{"implement","implement","verify","review","final_verify","done"}, result.VisitedNodes);
+ }
+ [Fact] public async Task AuthorFixesGraphInvariantsInsideTheSessionWithoutAnotherNodeCall()
+ {
+  using var f = new Fixture(); var m = DefaultGraph.Apply(f.Manifest); var hash = Identity.FileHash(Path.Combine(f.Root, "spec.md")); var first = true;
+  var runner = new FakeRunner((request, _) =>
+  {
+   var submit = new SpecEngine.Cli.CopilotSubmission(request.Spec, request.Role, resultCheck: request.ResultCheck);
+   if (first)
+   {
+    first = false;
+    var typo = Assert.Throws<InvalidDataException>(() => submit.Submit(new(Verdict.Pass,"ok",["C1"],[],"feito",[new(MemoryKind.Fact,"estado",[new("spec.md",hash[..20]+hash[21..])])])));
+    Assert.Contains("atual=" + hash, typo.Message);
+    Assert.Equal("Resultado registrado.", submit.Submit(new(Verdict.Pass,"ok",["C1"],[],"feito",[new(MemoryKind.Fact,"estado",[new("spec.md",hash)])])));
+   }
+   else submit.Submit(new(Verdict.Pass,"ok",["C1"],[],"feito"));
+   return Task.FromResult(submit.Complete(new(null,"test")));
+  });
+  var result = await new GraphExecutor(runner, new FakeVerifier()).ExecuteAsync(m, DefaultGraph.Id, m.Specs[0], default);
+  Assert.Equal(new[]{"implement","verify","review","final_verify","done"}, result.VisitedNodes);
+  Assert.DoesNotContain(new Store(f.Root).Journal(), e => e.Kind == "InvariantRejected");
+  Assert.Equal(hash, Assert.Single(new MemoryCatalog(new Store(f.Root), m).Records).Sources.Single().Hash);
  }
  [Fact] public async Task StructuredObjectsAndArraysReachDecisionBrokerIntact()
  {

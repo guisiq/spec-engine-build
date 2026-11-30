@@ -5,7 +5,7 @@ using Microsoft.Extensions.AI;
 using SpecEngine;
 namespace SpecEngine.Cli;
 
-public sealed class CopilotSubmission(SpecDefinition spec,Role role,bool allowPartialPass = false,bool graphValidatesResult = false)
+public sealed class CopilotSubmission(SpecDefinition spec,Role role,bool allowPartialPass = false,Func<AgentResult,string[]>? resultCheck = null)
 {
  public const string ReservedMessage="orçamento reservado ao envio; chame apenas engine_submit agora.";
  private AgentResult? result;
@@ -15,7 +15,13 @@ public sealed class CopilotSubmission(SpecDefinition spec,Role role,bool allowPa
  public bool SubmitOnly{get=>submitOnly;set=>submitOnly=value;}
  public void EnsureOpen(string toolName){if(submitOnly)throw new InvalidDataException($"Falha de {toolName}: {ReservedMessage}");}
  public string Submit(AgentSubmission submission)=>SubmitElement(JsonSerializer.SerializeToElement(submission,Json.Options));
- public string SubmitElement(JsonElement value){try{result=AgentSubmission.Parse(value,spec,role,allowPartialPass,graphValidatesResult);return "Resultado registrado.";}catch(InvalidDataException ex){throw new InvalidDataException("Falha de engine_submit: "+Redaction.Apply(ex.Message));}}
+ /// <summary>Violações das invariantes do grafo mantêm o envio registrado (o pós-nó o trata se o agente não reenviar) e voltam ao agente como falha para correção na mesma sessão.</summary>
+ public string SubmitElement(JsonElement value)
+ {
+  try{result=AgentSubmission.Parse(value,spec,role,allowPartialPass,resultCheck is not null);}catch(InvalidDataException ex){throw new InvalidDataException("Falha de engine_submit: "+Redaction.Apply(ex.Message));}
+  var errors=resultCheck?.Invoke(result)??[];
+  return errors.Length==0?"Resultado registrado.":throw new InvalidDataException("Falha de engine_submit: envio registrado, mas viola invariantes do grafo; corrija todos os itens e chame engine_submit de novo com o result completo (vale o último envio):\n"+Redaction.Apply(string.Join("\n",errors.Distinct())));
+ }
  public AgentResult Complete(AgentUsage usage,string? detail=null)=>result is null?throw new InvalidDataException("Agente não enviou engine_submit; texto livre não conclui execução."+(detail is null?"":" "+detail)):result with{Usage=usage};
 }
 public static class CopilotAgentTools
