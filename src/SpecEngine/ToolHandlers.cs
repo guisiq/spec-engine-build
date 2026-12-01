@@ -15,11 +15,11 @@ public static class ToolArgs
     public static int Int(JsonElement args, string name, int fallback) => args.TryGetProperty(name, out var value) ? value.GetInt32() : fallback;
     public static bool Bool(JsonElement args, string name, bool fallback) => args.ValueKind == JsonValueKind.Object && args.TryGetProperty(name, out var value) && value.ValueKind is JsonValueKind.True or JsonValueKind.False ? value.GetBoolean() : fallback;
 
-    /// <summary>Caminho absoluto dentro do workspace; recusa segmentos ocultos e gerados.</summary>
+    /// <summary>Caminho absoluto no workspace ou em raiz externa declarada; recusa segmentos ocultos e gerados.</summary>
     public static string Visible(ToolContext context, string relative)
     {
         if (relative.Split('/', '\\').Any(s => (s.StartsWith('.') && s != ".") || s is "bin" or "obj")) throw new UnauthorizedAccessException("Arquivo oculto/gerado nao disponivel.");
-        return Paths.Inside(context.Manifest.Workspace, relative);
+        return Paths.Resolve(context.Manifest, relative);
     }
 }
 

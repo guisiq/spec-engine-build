@@ -7,6 +7,106 @@ namespace SpecEngine.Tests;
 
 public class ContextIndexTests
 {
+    [Fact]
+    public async Task ExactGatePathCanBeCreatedWithoutGrantingSiblingFiles()
+    {
+        using var f = new Fixture();
+        var m = f.Manifest with { WritableRoots = ["src", "orchestrator/gates/research-v2.cs"] };
+        var broker = new ToolBroker(m, m.Specs[0], Role.Implementer, new Store(f.Root), "writer");
+        await broker.CallAsync("files.write", """{"path":"orchestrator/gates/research-v2.cs","content":"gate"}""", default);
+        Assert.Equal("gate", File.ReadAllText(Path.Combine(f.Root, "orchestrator", "gates", "research-v2.cs")));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => broker.CallAsync("files.write", """{"path":"orchestrator/gates/other.cs","content":"bad"}""", default));
+    }
+
+    [Fact]
+    public async Task ExternalRootSupportsAuthorizedReadsAndWritesWithoutEscaping()
+    {
+        using var f = new Fixture();
+        var workspace = Path.Combine(f.Root, "workspace");
+        var external = Path.Combine(f.Root, "EvoCore");
+        var readOnly = Path.Combine(f.Root, "reference");
+        Directory.CreateDirectory(workspace); Directory.CreateDirectory(external); Directory.CreateDirectory(readOnly);
+        File.WriteAllText(Path.Combine(external, "source.cs"), "class Original {}");
+        File.WriteAllText(Path.Combine(external, "config.json"), "{}");
+        var m = f.Manifest with { Workspace = workspace, ExternalRoots = [new("EvoCore", "../EvoCore", true), new("Reference", "../reference")] };
+        Paths.ValidateExternalRoots(m);
+        var writer = new ToolBroker(m, m.Specs[0], Role.Implementer, new Store(workspace), "writer");
+        var reader = new ToolBroker(m, m.Specs[0], Role.Reviewer, new Store(workspace), "reader");
+
+        var listing = JsonDocument.Parse(await reader.CallAsync("files.list", """{"path":"@EvoCore"}""", default)).RootElement;
+        Assert.Contains("source.cs", listing.GetProperty("tree").GetString());
+        var read = JsonDocument.Parse(await reader.CallAsync("files.read", """{"path":"@EvoCore/source.cs"}""", default)).RootElement;
+        Assert.Equal("class Original {}", read.GetProperty("content").GetString());
+        await writer.CallAsync("files.write", """{"path":"@EvoCore/new/nested.cs","content":"class New {}"}""", default);
+        Assert.Equal("class New {}", File.ReadAllText(Path.Combine(external, "new", "nested.cs")));
+        var diagnostic = JsonDocument.Parse(await writer.CallAsync("diagnostics.run", """{"kind":"syntax","path":"@EvoCore/config.json"}""", default)).RootElement;
+        Assert.True(diagnostic.GetProperty("ok").GetBoolean());
+        Assert.Equal("@EvoCore/config.json", diagnostic.GetProperty("target").GetString());
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => reader.CallAsync("files.write", """{"path":"@EvoCore/source.cs","content":"bad"}""", default));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => writer.CallAsync("files.write", """{"path":"@Reference/x.cs","content":"bad"}""", default));
+        foreach (var path in new[] { "@EvoCore/../outside", "@EvoCore/.git/config", "@Other/x", "../EvoCore/source.cs" })
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => writer.CallAsync("files.read", Json.Encode(new { path }), default));
+
+        Assert.Throws<InvalidDataException>(() => Paths.ValidateExternalRoots(m with { AutoCommit = true }));
+        Assert.Throws<InvalidDataException>(() => Paths.ValidateExternalRoots(m with { ExternalRoots = [new("EvoCore", "../EvoCore", true), new("Overlap", "../EvoCore/new")] }));
+    }
+
+    [Fact]
+    public async Task ExternalRootRejectsLinksToOtherDirectories()
+    {
+        using var f = new Fixture();
+        var workspace = Path.Combine(f.Root, "workspace");
+        var external = Path.Combine(f.Root, "EvoCore");
+        var outside = Path.Combine(f.Root, "outside");
+        Directory.CreateDirectory(workspace); Directory.CreateDirectory(external); Directory.CreateDirectory(outside);
+        File.WriteAllText(Path.Combine(outside, "secret.txt"), "outside");
+        var link = Path.Combine(external, "link");
+        if (OperatingSystem.IsWindows())
+        {
+            var result = await Processes.RunAsync(new("junction", "cmd.exe", ["/c", "mklink", "/J", link, outside], 30), f.Root, default);
+            Assert.True(result.ExitCode == 0 && !result.TimedOut, result.Output);
+        }
+        else Directory.CreateSymbolicLink(link, outside);
+        var m = f.Manifest with { Workspace = workspace, ExternalRoots = [new("EvoCore", "../EvoCore", true)] };
+        var broker = new ToolBroker(m, m.Specs[0], Role.Implementer, new Store(workspace), "writer");
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => broker.CallAsync("files.read", """{"path":"@EvoCore/link/secret.txt"}""", default));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => broker.CallAsync("files.write", """{"path":"@EvoCore/link/new.txt","content":"bad"}""", default));
+    }
+
+    [Fact]
+    public async Task ExternalWritesAndMemorySourcesAreTrackedByGraphCompletion()
+    {
+        using var f = new Fixture();
+        var workspace = Path.Combine(f.Root, "workspace");
+        var external = Path.Combine(f.Root, "EvoCore");
+        Directory.CreateDirectory(workspace); Directory.CreateDirectory(external);
+        File.WriteAllText(Path.Combine(workspace, "authority.md"), "Contract");
+        File.WriteAllText(Path.Combine(workspace, "spec.md"), "Criterion");
+        var m = DefaultGraph.Apply(f.Manifest with { Workspace = workspace, ExternalRoots = [new("EvoCore", "../EvoCore", true)] });
+        Engine.Validate(m);
+        var runner = new FakeRunner(async (request, tools) =>
+        {
+            if (request.Role == Role.Implementer)
+            {
+                var response = JsonDocument.Parse(await tools.CallAsync("files.write", """{"path":"@EvoCore/result.cs","content":"class Result {}"}""", default)).RootElement;
+                var hash = response.GetProperty("hash").GetString()!;
+                return new AgentResult(Verdict.Pass, "ok", ["C1"], [], "done", [new(MemoryKind.Fact, "Resultado criado.", [new("@EvoCore/result.cs", hash)])]);
+            }
+            return new AgentResult(Verdict.Pass, "ok", ["C1"], [], "reviewed");
+        });
+        var result = await GraphSequence.RunAsync(m, m.Specs[0], new GraphExecutor(runner, new FakeVerifier()), default);
+        Assert.Equal("done", result!.TerminalNode);
+        Assert.True(GraphSequence.IsDone(m, m.Specs[0]));
+        var store = new Store(workspace);
+        Assert.Contains(new MemoryCatalog(store, m).Records, memory => memory.Status == MemoryStatus.Verified && memory.Sources[0].Path == "@EvoCore/result.cs");
+        Assert.Contains("@EvoCore/result.cs", store.Read<GraphCompletion>("001", GraphSequence.CompletionFile)!.Outputs.Keys);
+        var pack = ContextPack.Build(m, m.Specs[0], store, "next");
+        Assert.Contains("@EvoCore", pack.Stable);
+        Assert.Contains("@EvoCore/result.cs [written", pack.Dynamic);
+        File.WriteAllText(Path.Combine(external, "result.cs"), "changed");
+        Assert.Throws<InvalidOperationException>(() => GraphSequence.IsDone(m, m.Specs[0]));
+    }
+
     private const string Calc = """
         namespace Demo;
         /// <summary>Calculadora do experimento. Detalhes irrelevantes.</summary>

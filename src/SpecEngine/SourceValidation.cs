@@ -2,7 +2,7 @@ using System.Security.Cryptography;
 
 namespace SpecEngine;
 
-internal sealed record SourceValidation(string[]? HashIgnore = null, string[]? AppendOnlySources = null)
+internal sealed record SourceValidation(string[]? HashIgnore = null, string[]? AppendOnlySources = null, Manifest? Manifest = null)
 {
     public string? Check(string workspace, SourceRef source) => Check(workspace, source, out _);
 
@@ -11,12 +11,12 @@ internal sealed record SourceValidation(string[]? HashIgnore = null, string[]? A
         readableFile = null;
         if (string.IsNullOrWhiteSpace(source.Path)) return "Fonte sem caminho.";
         string full;
-        try { full = Paths.Inside(workspace, source.Path); }
+        try { full = Manifest is null ? Paths.Inside(workspace, source.Path) : Paths.Resolve(Manifest with { Workspace = workspace }, source.Path); }
         catch (UnauthorizedAccessException) { return "Fonte fora do contrato: " + source.Path; }
         catch (ArgumentException) { return "Caminho de fonte inválido: " + source.Path; }
         if (!File.Exists(full)) return "Fonte inexistente: " + source.Path;
         readableFile = full;
-        var path = Path.GetRelativePath(workspace, full).Replace('\\', '/');
+        var path = RepoPaths.Norm(source.Path);
         var segments = path.Split('/');
         if (HashIgnore?.Any(pattern => Matches(pattern, path) || segments.Any(s => Matches(pattern, s))) == true) return null;
 

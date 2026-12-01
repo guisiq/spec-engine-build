@@ -108,7 +108,8 @@ public static class Engine
         var referenced = spec.Criteria.SelectMany(c => c.VerifyIds).ToHashSet(StringComparer.Ordinal);
         var verification = m.Verification.Where(v => referenced.Contains(v.Id)).ToArray();
         var contract = Identity.Text(Json.Encode(new { m.AuthorityFiles, Verification = verification, m.WritableRoots, m.HandoffHeadings, m.HashIgnore, spec, PolicyVersion }));
-        return m.AppendOnlySources is { Length: > 0 } paths ? Identity.Text(contract + "\n" + Json.Encode(paths.Order(StringComparer.Ordinal))) : contract;
+        if (m.AppendOnlySources is { Length: > 0 } paths) contract = Identity.Text(contract + "\n" + Json.Encode(paths.Order(StringComparer.Ordinal)));
+        return m.ExternalRoots is { Length: > 0 } roots ? Identity.Text(contract + "\n" + Json.Encode(roots)) : contract;
     }
 
     /// <summary>Instrução do contrato do handoff que entra no prompt dos agentes; os mesmos limites são aplicados por <see cref="ValidateHandoff"/>.</summary>

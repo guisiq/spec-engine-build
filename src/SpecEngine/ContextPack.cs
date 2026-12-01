@@ -40,6 +40,9 @@ public sealed record ContextPack(string Stable, string Dynamic, string[] FullCon
         }
         var map = JsonDocument.Parse(RepoMap.List(manifest, spec, store, ".", 2, false, MapChars)).RootElement.GetProperty("tree").GetString();
         sb.Append("\n=== mapa do workspace (files_list para detalhar) ===\n").Append(map);
+        if (manifest.ExternalRoots is { Length: > 0 } roots)
+            sb.Append("\n=== raizes externas (files_list para detalhar) ===\n")
+                .Append(string.Join('\n', roots.Select(r => "@" + r.Name + (r.Writable ? " (leitura e escrita por papeis autorizados)" : " (somente leitura)")))).Append('\n');
         return (sb.ToString(), full.ToArray(), report.ToArray());
     }
 
@@ -53,7 +56,7 @@ public sealed record ContextPack(string Stable, string Dynamic, string[] FullCon
         var candidates = new List<(string Path, string Kind, int Reads, int Writes, FileRole Role)>();
         foreach (var touch in touches)
         {
-            string full; try { full = Paths.Inside(manifest.Workspace, touch.Path); } catch (UnauthorizedAccessException) { continue; }
+            string full; try { full = Paths.Resolve(manifest, touch.Path); } catch (UnauthorizedAccessException) { continue; }
             if (!File.Exists(full)) continue;
             var role = classifier.Of(touch.Path);
             if (role == FileRole.Contract) continue;
@@ -67,12 +70,13 @@ public sealed record ContextPack(string Stable, string Dynamic, string[] FullCon
         var budget = Math.Max(0, settings.HandoffChars) - sb.Length; var report = new List<object>(); var omitted = 0;
         foreach (var c in candidates.OrderBy(c => c.Kind switch { "written" => 0, "reread" => 1, _ => 2 }).ThenByDescending(c => c.Writes).ThenByDescending(c => c.Reads).ThenBy(c => c.Path, StringComparer.Ordinal))
         {
-            var full = Paths.Inside(manifest.Workspace, c.Path);
+            var full = Paths.Resolve(manifest, c.Path);
             var block = new StringBuilder("- ").Append(c.Path).Append(" [").Append(c.Kind).Append(", ").Append(RepoMap.Size(new FileInfo(full).Length));
-            if (c.Writes > 0) block.Append(", escrito ").Append(c.Writes).Append("x").Append(numstat.TryGetValue(c.Path, out var diff) ? ", diff " + diff : ", sem diff no HEAD");
+            var external = manifest.ExternalRoots is { Length: > 0 } && c.Path.StartsWith('@');
+            if (c.Writes > 0) block.Append(", escrito ").Append(c.Writes).Append("x").Append(numstat.TryGetValue(c.Path, out var diff) ? ", diff " + diff : external ? "" : ", sem diff no HEAD");
             if (c.Reads > 0) block.Append(", lido ").Append(c.Reads).Append('x');
             block.Append("]\n");
-            var lines = c.Role == FileRole.Evidence ? Evidence(full) : FileOutline.For(store, full, hashes.Of(c.Path)).Take(OutlineLines);
+            var lines = c.Role == FileRole.Evidence ? Evidence(full) : FileOutline.For(store, full, external ? Identity.FileHash(full) : hashes.Of(c.Path)).Take(OutlineLines);
             foreach (var line in lines) block.Append("    ").Append(line).Append('\n');
             if (block.Length > budget) { omitted++; continue; }
             sb.Append(block); budget -= block.Length; report.Add(new { path = c.Path, kind = c.Kind, reads = c.Reads, writes = c.Writes });

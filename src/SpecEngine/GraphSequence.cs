@@ -149,7 +149,7 @@ public static class GraphSequence
     {
         using var writer = store.Lock("spec/" + spec.Id);
         if (IsDone(manifest, spec)) return null;
-        var unconfirmed = store.Unconfirmed(spec.Id, manifest.Workspace);
+        var unconfirmed = store.Unconfirmed(spec.Id, manifest.Workspace, manifest);
         if (unconfirmed.Length > 0)
         {
             if (!ExternalEdits.Tolerated(manifest))
@@ -168,6 +168,7 @@ public static class GraphSequence
         var contract = Contract(manifest, spec);
         var excluded = manifest.HashIgnore ?? [];
         var before = Identity.Snapshot(manifest.Workspace, excluded);
+        Identity.AddExternalSnapshots(before, manifest, excluded);
         var result = await executor.ExecuteAsync(manifest, graphId, spec, ct, manifestPath is not null && manifest.Execution?.AutoApproveSplits == true);
         if (result.Split is { } proposal)
         {
@@ -202,6 +203,7 @@ public static class GraphSequence
         Dictionary<string, string?> Outputs()
         {
             var after = Identity.Snapshot(manifest.Workspace, excluded);
+            Identity.AddExternalSnapshots(after, manifest, excluded);
             return Identity.Changed(before, after).ToDictionary(path => path, path => after.GetValueOrDefault(path), StringComparer.Ordinal);
         }
     }
@@ -220,7 +222,7 @@ public static class GraphSequence
         }
         foreach (var (relative, (expected, owner)) in latest)
         {
-            var path = Paths.Inside(manifest.Workspace, relative);
+            var path = Paths.Resolve(manifest, relative);
             var actual = File.Exists(path) ? Identity.FileHash(path) : null;
             if (actual != expected && !ExternalEdits.Accept(manifest, store, "output", relative, expected, actual, owner))
                 throw new InvalidOperationException("Saída de grafo alterada após a conclusão: " + relative);

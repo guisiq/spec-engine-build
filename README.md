@@ -13,6 +13,19 @@ dotnet build SpecEngine.sln --no-restore
 dotnet test SpecEngine.sln --no-build --blame-hang --blame-hang-timeout 3m
 ```
 
+### Raízes externas
+
+O manifesto pode declarar `externalRoots`, por exemplo
+`{"name":"EvoCore","path":"../../EvoCore","writable":true}`. O caminho é
+relativo ao workspace; as ferramentas de arquivos e diagnósticos usam o alias
+`@EvoCore`, por exemplo `@EvoCore/src/arquivo.cs`. A escrita exige
+`writable: true` e um papel com permissão de escrita. Caminhos ocultos,
+gerados, travessias e links continuam bloqueados; raízes externas não podem
+se sobrepor ao workspace ou entre si. Com raízes externas habilitadas,
+prefixos `@` ficam reservados aos aliases configurados. Alterações são incluídas nos hashes de
+saída e no rastreamento do grafo. `autoCommit` e isolamento `GitWorktree` não
+são suportados com raízes externas. Scripts executam no host, sem sandbox.
+
 ### Histórico de ferramentas
 
 #### Servidor .NET local (recomendado)

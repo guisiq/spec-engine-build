@@ -26,7 +26,7 @@ public static class ExternalEdits
     }
 
     /// <summary>Full paths whose current content is exactly the latest <c>files.write</c> recorded by the engine.</summary>
-    public static HashSet<string> EngineWrites(Store store, string workspace)
+    public static HashSet<string> EngineWrites(Store store, string workspace, Manifest? manifest = null)
     {
         var latest = new Dictionary<string, string>(PathComparer);
         foreach (var entry in store.Journal())
@@ -37,7 +37,7 @@ public static class ExternalEdits
             if (!entry.Data.TryGetProperty("arguments", out var arguments) || arguments.ValueKind != JsonValueKind.Object
                 || !arguments.TryGetProperty("content", out var content) || content.ValueKind != JsonValueKind.String) continue;
             string full;
-            try { full = Paths.Inside(workspace, target.GetString()!); }
+            try { full = manifest is null ? Paths.Inside(workspace, target.GetString()!) : Paths.Resolve(manifest, target.GetString()!); }
             catch (Exception ex) when (ex is UnauthorizedAccessException or InvalidDataException or ArgumentException) { continue; }
             latest[full] = Identity.Text(content.GetString()!);
         }

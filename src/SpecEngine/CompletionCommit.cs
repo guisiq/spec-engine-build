@@ -12,8 +12,8 @@ public static class CompletionCommit
     public static async Task RecordWriteAsync(Manifest m, SpecDefinition spec, Store store, string path, string content,
         string executionId, CancellationToken ct)
     {
-        var full = Paths.Inside(m.Workspace, path);
-        path = Path.GetRelativePath(m.Workspace, full);
+        var full = Paths.Resolve(m, path);
+        path = IsExternal(m, path) ? RepoPaths.Norm(path) : Path.GetRelativePath(m.Workspace, full);
         var writes = store.Read<OwnedWrite[]>(spec.Id, WritesFile) ?? [];
         writes = await ReconcileAsync(m, spec, store, writes, executionId, ct);
         var previous = writes.SingleOrDefault(w => SamePath(w.Path, path));
@@ -28,7 +28,9 @@ public static class CompletionCommit
             var tracked = await GitResultAsync(repo, ["ls-files", "--error-unmatch", "--", relative], ct);
             if (tracked.TimedOut || tracked.ExitCode is not (0 or 1))
                 throw new InvalidOperationException("Falha ao verificar arquivo versionado: " + path + ": " + Redaction.Apply(tracked.Output));
-            previous = new(path, repo, await GitAsync(repo, ["rev-parse", "HEAD"], ct), before, "",
+            var head = await GitAsync(repo, ["rev-parse", "HEAD"], ct);
+            if (IsExternal(m, path)) await CheckExternalGitlinksAsync(repo, head, ct);
+            previous = new(path, repo, head, before, "",
                 before is null || (tracked.ExitCode == 0 && status.Length == 0), executionId);
         }
         var owned = previous with { Hash = Identity.Text(content), ExecutionId = executionId, BeforeHash = before };
@@ -53,7 +55,7 @@ public static class CompletionCommit
             var changed = new List<OwnedWrite>();
             foreach (var write in group)
             {
-                var full = Paths.Inside(m.Workspace, write.Path);
+                var full = Paths.Resolve(m, write.Path);
                 if (!File.Exists(full) || Identity.FileHash(full) != write.Hash)
                     throw new InvalidOperationException("Conteúdo divergiu da escrita registrada; commit recusado: " + write.Path);
                 if (!SamePath(await RepositoryAsync(full, ct), write.Repository))
@@ -67,13 +69,22 @@ public static class CompletionCommit
             }
             if (changed.Count > 0) batches.Add(changed.OrderBy(w => w.Path, StringComparer.Ordinal).ToArray());
         }
-        foreach (var batch in batches) await CheckAsync(m, batch, spec.Id, ct);
+        foreach (var batch in batches)
+        {
+            await CheckAsync(m, batch, spec.Id, ct);
+            if (batch.Any(w => IsExternal(m, w.Path)))
+            {
+                var head = await GitAsync(batch[0].Repository, ["rev-parse", "HEAD"], ct);
+                if (batch.Any(w => w.BaseHead != head)) throw new InvalidOperationException("HEAD da raiz externa mudou desde a escrita; commit recusado.");
+                await CheckExternalGitlinksAsync(batch[0].Repository, head, ct);
+            }
+        }
         var receipts = (store.Read<CommitReceipt[]>(spec.Id, ReceiptsFile) ?? []).ToList();
-        var committedRepos = new List<string>();
+        var committedRepos = new List<(string Repository, string? ExternalBase)>();
         foreach (var batch in batches)
         {
             var repo = batch[0].Repository;
-            var paths = batch.Select(w => Path.GetRelativePath(repo, Paths.Inside(m.Workspace, w.Path))).ToArray();
+            var paths = batch.Select(w => Path.GetRelativePath(repo, Paths.Resolve(m, w.Path))).ToArray();
             var marker = Marker(spec.Id, batch);
             store.Event(executionId, "CommitIntent", new { repository = repo, paths, marker }, spec.Id);
             try
@@ -97,7 +108,7 @@ public static class CompletionCommit
                 if (receipts.All(r => r.Commit != head || !SamePath(r.Repository, repo))) receipts.Add(receipt);
                 store.Write(spec.Id, ReceiptsFile, receipts.ToArray());
                 store.Event(executionId, "CommitCompleted", receipt, spec.Id);
-                committedRepos.Add(repo);
+                committedRepos.Add((repo, batch.Any(w => IsExternal(m, w.Path)) ? batch[0].BaseHead : null));
             }
             catch (Exception ex)
             {
@@ -105,8 +116,8 @@ public static class CompletionCommit
                 throw;
             }
         }
-        foreach (var r in committedRepos.Distinct().OrderByDescending(p => p.Length))
-            await PropagateGitlinkAsync(store, r, spec.Id, executionId, ct);
+        foreach (var r in committedRepos.Distinct().OrderByDescending(p => p.Repository.Length))
+            await PropagateGitlinkAsync(store, r.Repository, spec.Id, executionId, ct, r.ExternalBase);
         store.Write(spec.Id, WritesFile, Array.Empty<OwnedWrite>());
         return receipts.ToArray();
     }
@@ -122,6 +133,12 @@ public static class CompletionCommit
             if (batch.Length == 0) continue;
             var message = await GitAsync(group.Key, ["log", "-1", "--format=%B"], ct);
             if (!message.Split('\n').Contains(Marker(spec.Id, batch))) continue;
+            if (batch.Any(w => IsExternal(m, w.Path)))
+            {
+                if (batch.Any(w => w.BaseHead != batch[0].BaseHead))
+                    throw new InvalidOperationException("Bases divergentes na recuperação de raiz externa.");
+                await PropagateGitlinkAsync(store, group.Key, spec.Id, executionId, ct, batch[0].BaseHead);
+            }
             var receipts = store.Read<CommitReceipt[]>(spec.Id, ReceiptsFile) ?? [];
             var receipt = new CommitReceipt(group.Key, head, batch.Select(w => w.Path).ToArray(), DateTimeOffset.UtcNow);
             if (receipts.All(r => r.Commit != head || !SamePath(r.Repository, group.Key)))
@@ -132,7 +149,7 @@ public static class CompletionCommit
         var remaining = new List<OwnedWrite>();
         foreach (var write in writes)
         {
-            var full = Paths.Inside(m.Workspace, write.Path);
+            var full = Paths.Resolve(m, write.Path);
             if (File.Exists(full) && Identity.FileHash(full) == write.Hash)
             {
                 var head = write.InitiallyClean ? null : await GitAsync(write.Repository, ["rev-parse", "HEAD"], ct);
@@ -160,9 +177,11 @@ public static class CompletionCommit
         var head = await GitAsync(repo, ["rev-parse", "HEAD"], ct);
         foreach (var write in batch)
         {
-            var full = Paths.Inside(m.Workspace, write.Path);
+            var full = Paths.Resolve(m, write.Path);
             if (!File.Exists(full) || Identity.FileHash(full) != write.Hash)
                 throw new InvalidOperationException("Conteúdo alterado após revisão: " + write.Path);
+            if (IsExternal(m, write.Path) && write.BaseHead != head)
+                throw new InvalidOperationException("HEAD da raiz externa mudou desde a escrita; commit recusado: " + write.Path);
             var relative = Path.GetRelativePath(repo, full);
             var staged = await GitAsync(repo, ["diff", "--cached", "--name-only", "--", relative], ct);
             if (staged.Length > 0)
@@ -171,7 +190,7 @@ public static class CompletionCommit
         return head;
     }
 
-    private static async Task PropagateGitlinkAsync(Store store, string repo, string spec, string executionId, CancellationToken ct)
+    private static async Task CheckExternalGitlinksAsync(string repo, string head, CancellationToken ct)
     {
         var child = repo;
         while (true)
@@ -180,8 +199,49 @@ public static class CompletionCommit
             if (string.IsNullOrEmpty(super)) return;
             super = Path.GetFullPath(super);
             var relative = Path.GetRelativePath(super, child).Replace('\\', '/');
+            if (await GitlinkAsync(super, relative, ct) != head)
+                throw new InvalidOperationException("Gitlink da raiz externa contém alterações preexistentes; commit recusado: " + relative);
+            child = super;
+            head = await GitAsync(super, ["rev-parse", "HEAD"], ct);
+        }
+    }
+
+    private static async Task<string> GitlinkAsync(string repository, string relative, CancellationToken ct)
+    {
+        var tree = (await GitAsync(repository, ["ls-tree", "HEAD", "--", relative], ct)).Split('\t')[0].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var index = (await GitAsync(repository, ["ls-files", "--stage", "--", relative], ct)).Split('\t')[0].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (tree.Length != 3 || tree[0] != "160000" || tree[1] != "commit" || index.Length != 3 || index[0] != "160000" || index[2] != "0" || tree[2] != index[1])
+            throw new InvalidOperationException("Gitlink ausente, em conflito ou alterado no índice; commit recusado: " + relative);
+        return tree[2];
+    }
+
+    private static async Task PropagateGitlinkAsync(Store store, string repo, string spec, string executionId, CancellationToken ct, string? externalBase = null)
+    {
+        var child = repo;
+        while (true)
+        {
+            var super = await GitAsync(child, ["rev-parse", "--show-superproject-working-tree"], ct);
+            if (string.IsNullOrEmpty(super)) return;
+            super = Path.GetFullPath(super);
+            var relative = Path.GetRelativePath(super, child).Replace('\\', '/');
+            var parentHead = await GitAsync(super, ["rev-parse", "HEAD"], ct);
+            if (externalBase is not null)
+            {
+                var childHead = await GitAsync(child, ["rev-parse", "HEAD"], ct);
+                var gitlink = await GitlinkAsync(super, relative, ct);
+                if (gitlink != externalBase && gitlink != childHead)
+                    throw new InvalidOperationException("Gitlink da raiz externa mudou durante o commit; propagação recusada: " + relative);
+                if (gitlink == childHead)
+                {
+                    var subject = await GitAsync(super, ["log", "-1", "--format=%s"], ct);
+                    externalBase = subject == $"SpecEngine: {spec} (submódulo {relative})"
+                        ? await GitAsync(super, ["rev-parse", "HEAD^"], ct) : parentHead;
+                    child = super;
+                    continue;
+                }
+            }
             var status = await GitAsync(super, ["status", "--porcelain=v1", "--", relative], ct);
-            if (status.Length == 0) { child = super; continue; }
+            if (status.Length == 0) { if (externalBase is not null) externalBase = parentHead; child = super; continue; }
             var staged = await GitAsync(super, ["diff", "--cached", "--name-only", "--", relative], ct);
             if (staged.Length > 0)
                 throw new InvalidOperationException("Índice do superprojeto já contém o gitlink; commit recusado: " + relative);
@@ -194,9 +254,13 @@ public static class CompletionCommit
                 $"SpecEngine: {spec} (submódulo {relative})\n\nCo-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>", "--", relative], ct);
             var head = await GitAsync(super, ["rev-parse", "HEAD"], ct);
             store.Event(executionId, "GitlinkCommitted", new { superproject = super, submodule = relative, commit = head }, spec);
+            if (externalBase is not null) externalBase = parentHead;
             child = super;
         }
     }
+
+    private static bool IsExternal(Manifest manifest, string path) =>
+        manifest.ExternalRoots is { Length: > 0 } && path.Replace('\\', '/').Split('/')[0].StartsWith('@');
 
     private static string Marker(string spec, OwnedWrite[] batch) =>
         "SpecEngine-Change: " + spec + "/" + Identity.Text(string.Join('\n', batch.Select(w => w.Path + ":" + w.Hash)));

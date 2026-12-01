@@ -11,7 +11,8 @@ public sealed class ObjectiveScheduler(GraphExecutor executor, ParallelismDefini
         {
             var spec = specs[id];
             var roots = manifest.WritableRoots.Concat(spec.WritableRoots ?? []).Concat(SpecProfilePolicy.AuthorityWrites(manifest, id))
-                .Distinct(StringComparer.Ordinal).Select(root => Paths.Inside(manifest.Workspace, root)).ToArray();
+                .Distinct(StringComparer.Ordinal).Select(root => Paths.Inside(manifest.Workspace, root))
+                .Concat((manifest.ExternalRoots ?? []).Where(root => root.Writable).Select(root => Paths.ExternalDirectory(manifest, root))).ToArray();
             return new DagBranch<GraphExecutionResult>(id, spec.Dependencies.Where(specs.ContainsKey).ToArray(), roots, token => executor.ExecuteAsync(manifest, objective.Graph, spec, token));
         });
         var policy = settings ?? manifest.Parallelism ?? new ParallelismDefinition();

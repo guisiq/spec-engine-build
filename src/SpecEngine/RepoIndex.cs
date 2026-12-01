@@ -264,12 +264,21 @@ public static class RepoMap
 
     public static string List(Manifest manifest, SpecDefinition spec, Store store, string relative, int depth, bool outline, int maxChars)
     {
-        var full = Paths.Inside(manifest.Workspace, relative); var root = RepoPaths.Relative(manifest.Workspace, full);
+        var full = Paths.Resolve(manifest, relative);
+        var first = relative.Replace('\\', '/').Split('/')[0];
+        var external = (manifest.ExternalRoots ?? []).SingleOrDefault(r => ("@" + r.Name).Equals(first, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal));
+        var physicalRoot = external is null ? manifest.Workspace : Paths.ExternalDirectory(manifest, external);
+        string Display(string path)
+        {
+            var local = RepoPaths.Relative(physicalRoot, path);
+            return external is null ? local : "@" + external.Name + (local == "." ? "" : "/" + local);
+        }
+        var root = Display(full);
         var classifier = new FileClassifier(manifest, spec);
         if (File.Exists(full))
         {
-            var role = classifier.Of(root); var hashes = ContentHashes.For(manifest.Workspace, root);
-            return JsonSerializer.Serialize(new { path = root, role, bytes = new FileInfo(full).Length, index = hashes.Source, outline = role == FileRole.Evidence ? [] : FileOutline.For(store, full, hashes.Of(root)) }, TextJson);
+            var role = classifier.Of(root); var hashes = ContentHashes.For(physicalRoot, RepoPaths.Relative(physicalRoot, full));
+            return JsonSerializer.Serialize(new { path = root, role, bytes = new FileInfo(full).Length, index = hashes.Source, outline = role == FileRole.Evidence ? [] : FileOutline.For(store, full, hashes.Of(RepoPaths.Relative(physicalRoot, full))) }, TextJson);
         }
         if (!Directory.Exists(full)) throw new DirectoryNotFoundException("Diretório inexistente: " + root);
         depth = Math.Clamp(depth, 1, 6); maxChars = Math.Clamp(maxChars, 2000, 32000);
@@ -278,10 +287,10 @@ public static class RepoMap
         var tree = Render();
         if (outline && tree.Length < maxChars)
         {
-            var hashes = ContentHashes.For(manifest.Workspace, root); source = hashes.Source; var remaining = maxChars - tree.Length;
+            var hashes = ContentHashes.For(physicalRoot, RepoPaths.Relative(physicalRoot, full)); source = hashes.Source; var remaining = maxChars - tree.Length;
             foreach (var file in entries.Where(e => !e.Directory && e.Role != FileRole.Evidence).OrderBy(e => e.Role switch { FileRole.Code => 0, FileRole.Contract => 1, FileRole.Doc => 2, _ => 3 }).ThenBy(e => e.Depth).ThenBy(e => e.Relative, StringComparer.Ordinal))
             {
-                var lines = FileOutline.For(store, file.Full, hashes.Of(file.Relative)); if (lines.Length == 0) continue;
+                var lines = FileOutline.For(store, file.Full, hashes.Of(RepoPaths.Relative(physicalRoot, file.Full))); if (lines.Length == 0) continue;
                 var cost = lines.Sum(l => l.Length + file.Depth * 2 + 5);
                 if (cost <= remaining) { outlines[file.Relative] = lines; remaining -= cost; } else omitted++;
             }
@@ -296,7 +305,7 @@ public static class RepoMap
             foreach (var child in children)
             {
                 if (entries.Count >= MaxEntries) { truncated = true; return; }
-                var isDirectory = Directory.Exists(child); var relativeChild = RepoPaths.Relative(manifest.Workspace, child);
+                var isDirectory = Directory.Exists(child); var relativeChild = Display(child);
                 var expand = isDirectory && level + 1 < depth;
                 entries.Add(new(level, Path.GetFileName(child), relativeChild, child, isDirectory, isDirectory ? 0 : new FileInfo(child).Length, isDirectory ? FileRole.Data : classifier.Of(relativeChild), isDirectory && !expand ? Children(child).Length : 0, expand));
                 if (expand) Walk(child, level + 1);

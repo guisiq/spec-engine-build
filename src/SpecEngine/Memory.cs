@@ -45,7 +45,7 @@ public sealed class MemoryCatalog
     {
         var batch = proposals.ToArray();
         if (BatchError(batch.Length) is { } error) throw new InvalidDataException(error);
-        lock (sync) return Register(Check(specId, role.ToString(), executionId, batch, sourceRoot ?? workspace, new(manifest?.HashIgnore, manifest?.AppendOnlySources), null));
+        lock (sync) return Register(Check(specId, role.ToString(), executionId, batch, sourceRoot ?? workspace, new(manifest?.HashIgnore, manifest?.AppendOnlySources, manifest), null));
     }
 
     internal CheckedMemory[] Check(string specId, string role, string executionId, MemoryProposal[] proposals, string root, SourceValidation policy, string? graph)
@@ -152,7 +152,7 @@ public sealed class MemoryCatalog
     private bool SourcesValid(MemoryRecord r)
     {
         var graph = manifest?.Graphs?.FirstOrDefault(g => g.Id == r.SourceGraph);
-        var policy = new SourceValidation(graph?.HashIgnore ?? manifest?.HashIgnore, manifest?.AppendOnlySources);
+        var policy = new SourceValidation(graph?.HashIgnore ?? manifest?.HashIgnore, manifest?.AppendOnlySources, manifest);
         return r.Sources.Length > 0 && r.Sources.All(s => policy.Check(workspace, s) is null);
     }
     private void Upsert(MemoryRecord r)

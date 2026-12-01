@@ -128,7 +128,7 @@ try
             Console.WriteLine(Json.Encode(new
             {
                 completion = store.Read<GraphCompletion>(spec.Id, GraphSequence.CompletionFile),
-                unconfirmed = store.Unconfirmed(spec.Id, manifest.Workspace),
+                unconfirmed = store.Unconfirmed(spec.Id, manifest.Workspace, manifest),
                 ledger = new TaskLedger(store, spec).Entries,
             }));
             return 0;

@@ -28,7 +28,7 @@ public sealed class InvariantVerifierMiddleware(LoopMiddlewareDefinition definit
  {
   var catalog = File.Exists(Path.Combine(workspace, ".spec-engine", MemoryCatalog.FileName))
    ? new MemoryCatalog(new Store(workspace), workspace) : new MemoryCatalog(workspace);
-  var memories = catalog.Check(spec.Id, "", "", result.Memories ?? [], workspace, new(hashIgnore, manifest?.AppendOnlySources), graph?.Id);
+  var memories = catalog.Check(spec.Id, "", "", result.Memories ?? [], workspace, new(hashIgnore, manifest?.AppendOnlySources, manifest), graph?.Id);
   return Findings(workspace, spec, result, headings, outputSchemaId, manifest, graph, allowPartialPass, memories);
  }
  Finding[] Findings(string workspace, SpecDefinition spec, AgentResult result, string[]? headings, string? outputSchemaId, Manifest? manifest, GraphDefinition? graph, bool allowPartialPass, CheckedMemory[] memories)
@@ -46,7 +46,7 @@ public sealed class InvariantVerifierMiddleware(LoopMiddlewareDefinition definit
   for (int i = 0; i < memories.Length; i++)
    foreach (var error in memories[i].Errors) Add($"memories[{i}]: {error}", memories[i].Record.ValidFor.FirstOrDefault(id => spec.Criteria.Any(c => c.Id == id)));
   foreach (var finding in result.Findings)
-   foreach (var error in EvidenceErrors(workspace, finding.Evidence ?? "")) Add($"Finding {finding.Id}: {error}", finding.CriterionId);
+   foreach (var error in EvidenceErrors(workspace, finding.Evidence ?? "", manifest)) Add($"Finding {finding.Id}: {error}", finding.CriterionId);
   return findings.DistinctBy(f => f.Id).ToArray();
 
   void Add(string description, string? criterion = null)
@@ -55,7 +55,7 @@ public sealed class InvariantVerifierMiddleware(LoopMiddlewareDefinition definit
    findings.Add(new("middleware-invariant-" + Identity.Text(id + "\n" + description)[..12], id, description, "engine_submit"));
   }
  }
- static IEnumerable<string> EvidenceErrors(string workspace, string evidence)
+ static IEnumerable<string> EvidenceErrors(string workspace, string evidence, Manifest? manifest)
  {
   var marker = 0;
   while ((marker = evidence.IndexOf("runs/", marker, StringComparison.Ordinal)) >= 0)
@@ -66,7 +66,7 @@ public sealed class InvariantVerifierMiddleware(LoopMiddlewareDefinition definit
    marker = end < 0 ? evidence.Length : end;
    if (pieces.Length != 3 || !pieces[1].StartsWith("sha256=", StringComparison.Ordinal) || !pieces[2].StartsWith('/'))
    { yield return "Evidencia em runs/ exige caminho#sha256=<hex>#/json-pointer: " + citation; continue; }
-   if (new SourceValidation().Check(workspace, new(pieces[0], pieces[1][7..]), out var full) is { } problem) yield return problem;
+   if (new SourceValidation(Manifest: manifest).Check(workspace, new(pieces[0], pieces[1][7..]), out var full) is { } problem) yield return problem;
    if (full is null) continue;
    string? error = null;
    try { using var document = JsonDocument.Parse(File.ReadAllText(full)); ResolvePointer(document.RootElement, pieces[2]); }
@@ -133,9 +133,9 @@ public sealed class CleanWorktreePreCommitMiddleware(LoopMiddlewareDefinition de
  {
   if (c.Node.Type != GraphNodeType.Agent || c.Role is not { Capabilities: var capabilities } || !capabilities.Contains(RoleCapability.Write)) return;
   HashSet<string>? engineWrites = null;
-  foreach (var target in definition.TargetPaths ?? c.Manifest.WritableRoots)
+  foreach (var target in definition.TargetPaths ?? c.Manifest.WritableRoots.Concat((c.Manifest.ExternalRoots ?? []).Where(r => r.Writable).Select(r => "@" + r.Name)))
   {
-   var full = Paths.Inside(c.Workspace, target); if (!Directory.Exists(full) && !File.Exists(full)) continue;
+   var full = Paths.Resolve(c.Manifest, target); if (!Directory.Exists(full) && !File.Exists(full)) continue;
    var directory = Directory.Exists(full) ? full : Path.GetDirectoryName(full)!;
    var inside = await Processes.RunAsync(new("git-inside-work-tree", "git", ["rev-parse", "--is-inside-work-tree"], 30), directory, ct);
    if (inside.TimedOut) throw new TimeoutException("Pre-checagem Git excedeu o prazo para " + target);
@@ -146,7 +146,7 @@ public sealed class CleanWorktreePreCommitMiddleware(LoopMiddlewareDefinition de
    var result = await Processes.RunAsync(new("git-status", "git", ["-c", "core.quotepath=true", "status", "--porcelain=v1", "--untracked-files=all", "--", relative], 30), repo, ct);
    if (result.ExitCode != 0 || result.TimedOut) throw new InvalidOperationException("Pre-checagem Git falhou para " + target);
    if (result.Output.Trim().Length == 0) continue;
-   engineWrites ??= ExternalEdits.EngineWrites(c.Store, c.Workspace);
+   engineWrites ??= ExternalEdits.EngineWrites(c.Store, c.Workspace, c.Manifest);
    var external = ExternalEdits.DirtyPaths(repo, result.Output).Where(path => !engineWrites.Contains(path))
     .Select(path => Path.GetRelativePath(c.Workspace, path).Replace('\\', '/')).Distinct(StringComparer.Ordinal).ToArray();
    if (external.Length == 0) continue;

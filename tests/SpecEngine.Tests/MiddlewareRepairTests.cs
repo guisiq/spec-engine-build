@@ -96,6 +96,27 @@ public sealed class MiddlewareRepairTests
   Assert.Empty(context.Store.Read<OwnedWrite[]>(spec.Id, CompletionCommit.WritesFile)!);
  }
 
+ [Fact] public async Task PrecheckIncludesExternalRootsAndRecognizesEngineWrites()
+ {
+  using var f = new Fixture(); var workspace = Path.Combine(f.Root, "workspace"); var external = Path.Combine(f.Root, "EvoCore");
+  Directory.CreateDirectory(workspace); Directory.CreateDirectory(external);
+  var tracked = Path.Combine(external, "tracked.txt"); File.WriteAllText(tracked, "base");
+  await Git(external, "init"); await Git(external, "config", "user.email", "spec@example.test"); await Git(external, "config", "user.name", "Spec Tests");
+  await Git(external, "add", "tracked.txt"); await Git(external, "commit", "-m", "base");
+  var graph = DefaultGraph.Definition("check");
+  var manifest = f.Manifest with { Workspace = workspace, ExternalRoots = [new("EvoCore", "../EvoCore", true)] };
+  var store = new Store(workspace);
+  var context = new LoopContext { Manifest = manifest, Graph = graph, Node = graph.Nodes[0], Spec = manifest.Specs[0], Store = store, RunId = "run", Workspace = workspace, RemainingCredits = 30, Role = Writer };
+  var broker = new ToolBroker(manifest, manifest.Specs[0], Role.Implementer, store, "run");
+  await broker.CallAsync("files.write", """{"path":"@EvoCore/owned.txt","content":"engine"}""", default);
+  var middleware = new CleanWorktreePreCommitMiddleware(new("clean-worktree"));
+  await middleware.OnBeforeNodeAsync(context, default);
+  File.WriteAllText(tracked, "external");
+  var error = await Assert.ThrowsAsync<InvalidOperationException>(() => middleware.OnBeforeNodeAsync(context, default));
+  Assert.Contains("tracked.txt", error.Message);
+  Assert.DoesNotContain("owned.txt", error.Message);
+ }
+
  [Fact] public async Task ReconcilesIdenticalExternalCommitWithoutEngineMarker()
  {
   using var f = new Fixture(); var manifest = f.Manifest with { AutoCommit = true }; var store = new Store(f.Root); var spec = manifest.Specs[0];

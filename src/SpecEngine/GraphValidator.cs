@@ -39,7 +39,7 @@ public static class GraphValidator
 {
     public static void Validate(Manifest manifest)
     {
-        manifest = ManifestComposition.Resolve(manifest); ManifestComposition.Validate(manifest); var sets = manifest.RoleSets ?? [];
+        manifest = ManifestComposition.Resolve(manifest); Paths.ValidateExternalRoots(manifest); ManifestComposition.Validate(manifest); var sets = manifest.RoleSets ?? [];
         if (sets.Select(x => x.Id).Distinct(StringComparer.Ordinal).Count() != sets.Length) throw new InvalidDataException("roleSets contem identificador duplicado.");
         var bySet = sets.ToDictionary(x => x.Id, StringComparer.Ordinal); var resolved = new Dictionary<string, IReadOnlyDictionary<string, RoleDefinition>>(StringComparer.Ordinal); foreach (var set in sets) Resolve(set, []);
         ValidateMiddlewares(manifest.Middleware); var graphs = manifest.Graphs ?? []; if (graphs.Select(x => x.Id).Distinct(StringComparer.Ordinal).Count() != graphs.Length) throw new InvalidDataException("graphs contem identificador duplicado.");

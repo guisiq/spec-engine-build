@@ -19,7 +19,7 @@ public static partial class WorkspaceDiagnostics
         if (!Kinds.Contains(kind)) throw new InvalidDataException($"kind inválido '{kind}'. Use: {string.Join(", ", Kinds)}.");
         var relative = args.TryGetProperty("path", out var p) && !string.IsNullOrWhiteSpace(p.GetString()) ? p.GetString()! : ".";
         if (relative.Split('/', '\\').Any(s => (s.StartsWith('.') && s is not "." and not "..") || s is "bin" or "obj")) throw new UnauthorizedAccessException("Alvo oculto/gerado não disponível.");
-        var full = Paths.Inside(manifest.Workspace, relative);
+        var full = Paths.Resolve(manifest, relative);
         if (!File.Exists(full) && !Directory.Exists(full)) throw new FileNotFoundException($"Alvo não encontrado: {relative}. Use files_list para conferir o caminho.");
         var timeout = args.TryGetProperty("timeoutSeconds", out var t) ? t.GetInt32() : 300;
         var maxChars = args.TryGetProperty("maxChars", out var m) ? m.GetInt32() : 12000;
@@ -27,15 +27,18 @@ public static partial class WorkspaceDiagnostics
         var id = $"{DateTime.UtcNow:yyyyMMddTHHmmss}-{Guid.NewGuid().ToString("N")[..8]}";
         var dir = Path.Combine(manifest.Workspace, ".spec-engine", "diagnostics", Paths.Id(spec.Id), Paths.Id(executionId), id);
         Directory.CreateDirectory(dir);
-        var (stack, command, result) = await Execute(manifest.Workspace, kind, full, timeout, ct);
+        var external = (manifest.ExternalRoots ?? []).SingleOrDefault(r => relative.Replace('\\', '/').Split('/')[0].Equals("@" + r.Name, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal));
+        var diagnosticRoot = external is null ? manifest.Workspace : Paths.ExternalDirectory(manifest, external);
+        var (stack, command, result) = await Execute(diagnosticRoot, kind, full, timeout, ct);
+        var target = external is null ? Rel(full) : "@" + external.Name + (full.Equals(diagnosticRoot, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal) ? "" : "/" + Path.GetRelativePath(diagnosticRoot, full).Replace('\\', '/'));
         var output = Redaction.Apply(result.Output);
         await File.WriteAllTextAsync(Path.Combine(dir, "output.log"), output, CancellationToken.None);
         var errors = output.Replace("\r\n", "\n").Split('\n').Where(l => ErrorLine().IsMatch(l)).Select(l => l.Trim()).Distinct().Take(60).ToArray();
-        var receipt = new { id, role, kind, stack, target = Rel(full), command, result.ExitCode, result.TimedOut, result.ElapsedMs, errorCount = errors.Length, at = DateTimeOffset.UtcNow };
+        var receipt = new { id, role, kind, stack, target, command, result.ExitCode, result.TimedOut, result.ElapsedMs, errorCount = errors.Length, at = DateTimeOffset.UtcNow };
         await File.WriteAllTextAsync(Path.Combine(dir, "receipt.json"), Json.Encode(receipt), CancellationToken.None);
         var truncated = output.Length > maxChars;
         var shown = truncated ? output[..(maxChars / 3)] + $"\n[... {output.Length - maxChars} caracteres omitidos; saída integral em {Rel(Path.Combine(dir, "output.log"))} ...]\n" + output[^(maxChars - maxChars / 3)..] : output;
-        return Json.Encode(new { kind, stack, target = Rel(full), command, ok = result.ExitCode == 0 && !result.TimedOut, exitCode = result.ExitCode, timedOut = result.TimedOut, elapsedMs = result.ElapsedMs, errors, outputDir = Rel(dir), truncated, output = shown });
+        return Json.Encode(new { kind, stack, target, command, ok = result.ExitCode == 0 && !result.TimedOut, exitCode = result.ExitCode, timedOut = result.TimedOut, elapsedMs = result.ElapsedMs, errors, outputDir = Rel(dir), truncated, output = shown });
 
         string Rel(string path) => Path.GetRelativePath(manifest.Workspace, path).Replace('\\', '/');
     }

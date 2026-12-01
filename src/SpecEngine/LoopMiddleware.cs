@@ -28,7 +28,7 @@ public sealed class LoopContext
   return checkedMemories;
  }
  internal CheckedMemory[] EvaluateMemories(MemoryProposal[]? proposals, string[]? hashIgnore) => proposals is null || proposals.Length == 0 ? []
-  : (Catalog ?? new MemoryCatalog(Store, Manifest)).Check(Spec.Id, Role?.Id ?? Node.Id, RunId, proposals, Workspace, new(hashIgnore, Manifest.AppendOnlySources), Graph.Id);
+  : (Catalog ?? new MemoryCatalog(Store, Manifest)).Check(Spec.Id, Role?.Id ?? Node.Id, RunId, proposals, Workspace, new(hashIgnore, Manifest.AppendOnlySources, Manifest), Graph.Id);
  public Finding[] AuthorCorrections { get; set; } = [];
  public CommandResult[]? GateResults { get; set; }
  public LoopOutcome Outcome { get; set; } = LoopOutcome.Active;

@@ -31,10 +31,12 @@ public sealed partial record Manifest
 {
     public JsonElement? MetaPolicy { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string[]? AppendOnlySources { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public ExternalRoot[]? ExternalRoots { get; init; }
     public ExecutionSettings? Execution { get; init; }
     /// <summary>Sobrescreve os templates de prompt dos agentes (ver <see cref="PromptTemplates.Slots"/>).</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public Dictionary<string, PromptText>? Prompts { get; init; }
 }
+public sealed record ExternalRoot(string Name, string Path, bool Writable = false);
 public enum ExternalEditPolicy { Block, Warn }
 /// <summary><c>MaxRoleRuns</c>: limite persistente de execuções por papel e spec, indexado pelo id de qualquer papel de roleSets (ver <see cref="RoleRunLimits"/>).</summary>
 public sealed record ExecutionSettings(string? DefaultGraph = null, bool AutoApproveSplits = false, ExternalEditPolicy ExternalEdits = ExternalEditPolicy.Block, decimal SubmitReserve = 0.2m, ContextSettings? Context = null, Dictionary<string, int>? MaxRoleRuns = null);
