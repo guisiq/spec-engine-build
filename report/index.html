@@ -515,7 +515,7 @@ for (const e of ACT.events) {
   if (!g) gateRuns.set(e.gateRun, g = { id:e.gateRun, start:at, end:NaN, last:at, status:null, steps:new Map(), alive:actRest.alive?.[e.gateRun] });
   g.last = Math.max(g.last, at);
   if (e.event === "gate-start") { g.start = at; g.pid = e.pid; g.mode = e.mode; g.log = e.log; g.logDir = e.logDir; continue; }
-  if (e.event === "gate-end") { g.end = at; g.status = e.status; g.exitCode = e.exitCode; g.log ??= e.log; g.summaryFile = e.summary; continue; }
+  if (e.event === "gate-end") { g.end = at; g.status = e.status; g.exitCode = e.exitCode; g.log ??= e.log; g.summaryFile = e.summary ?? (g.logDir ? `${g.logDir}/summary.json` : null); continue; }
   let s = g.steps.get(e.step);
   if (!s) g.steps.set(e.step, s = { id:e.step, gate:g, start:at, end:NaN, status:null, last:at, progress:[] });
   s.last = Math.max(s.last, at);
@@ -548,7 +548,7 @@ for (const g of gateRuns.values()) {
 }
 const gateList = [...gateRuns.values()].sort((a, b) => ((b.state === "em execução") - (a.state === "em execução")) || (b.start - a.start));
 const orphans = (actRest.orphans ?? []).map(o => ({ ...o, start:t(o.start), lastWrite:t(o.lastWrite) }));
-const stepStatusCls = s => ["ok", "cache"].includes(s) ? "ok" : ["em execução", "sem confirmação", "deadline", "deferred"].includes(s) ? "warn" : "bad";
+const stepStatusCls = s => ["ok", "passed", "cache"].includes(s) ? "ok" : ["em execução", "sem confirmação", "deadline", "deferred"].includes(s) ? "warn" : "bad";
 const lastLines = (s, n) => String(s ?? "").split(/\r?\n/).filter(x => x.trim()).slice(-n).join("\n");
 
 // ---------- filtros ----------
@@ -1142,7 +1142,7 @@ function openGateLog(g, s) {
     ["Resumo", s?.summary ? esc(s.summary) : null], ["Erros", errors?.length ? esc(errors.join("; ")) : null]])
     + (text ? modalSection(`Log (últimas 120 de ${num(String(text).split("\n").length, 0)} linhas)`, lastLines(text, 120), true)
       : `<div class="muted">Sem log padronizado para ${s ? "esta etapa" : "este gate"} (gate anterior ao padrão runs/gates/&lt;gateRun&gt;/ ou fora da janela servida).</div>`)
-    + (!s && g.summaryJson?.steps?.length ? `<div class="lbl">Etapas (summary.json)</div><table class="kv">${g.summaryJson.steps.map(y => `<tr><td><span class="${stepStatusCls(y.status)}">${esc(y.status)}</span></td><td>${esc(y.name ?? y.step)} <span class="muted">${esc(y.kind ?? "")} · ${dur((y.seconds ?? 0) * 1000)}</span></td><td class="muted">${esc(y.errors?.length ? y.errors.join("; ") : y.summary ?? "")}</td></tr>`).join("")}</table>` : "");
+    + (!s && g.summaryJson?.steps?.length ? `<div class="lbl">Etapas (summary.json)</div><table class="kv">${g.summaryJson.steps.map(y => `<tr><td><span class="${stepStatusCls(y.status)}">${esc(y.status)}</span></td><td>${esc(y.name ?? y.step)} <span class="muted">${esc(y.kind ?? "")} · ${dur((y.seconds ?? y.elapsedSeconds ?? 0) * 1000)}</span></td><td class="muted">${esc(y.errors?.length ? y.errors.join("; ") : y.summary ?? "")}</td></tr>`).join("")}</table>` : "");
   openPanel({ ic:`<span style="--c:#818cf8">${IC.check}</span>`, cls:"", title:`${s ? esc(s.name) : "Gate"} <span class="muted">· ${esc(g.id)}</span>`, body },
     text || (!s && g.summaryJson) ? () => modalSection(`${path ?? "log"} (completo)`, String(text ?? ""), true) + (!s && g.summaryJson ? modalSection("summary.json", JSON.stringify(g.summaryJson, null, 2), true) : "") : null);
 }

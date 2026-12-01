@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Text.Json;
 namespace SpecEngine;
 public sealed record GraphAgentRequest(string ExecutionId, GraphDefinition Graph, GraphNode Node, RoleDefinition Role, SpecDefinition Spec, string Workspace, decimal RemainingCredits, int Attempt, string Prompt = "", string NodePath = "", int? MaxCalls = null);
 public interface IGraphAgentRunner { Task<AgentResult> RunAsync(GraphAgentRequest request, CancellationToken ct); }
@@ -9,7 +10,7 @@ public sealed class GraphExecutor(IAgentRunner agents, IVerifier verifier, IGrap
     public Task<GraphExecutionResult> ExecuteAsync(Manifest manifest, string graphId, SpecDefinition spec, CancellationToken ct) =>
         ExecuteAsync(manifest, graphId, spec, ct, false);
 
-    internal async Task<GraphExecutionResult> ExecuteAsync(Manifest manifest, string graphId, SpecDefinition spec, CancellationToken ct, bool allowSplit)
+    internal async Task<GraphExecutionResult> ExecuteAsync(Manifest manifest, string graphId, SpecDefinition spec, CancellationToken ct, bool allowSplit, bool retainSuccessCheckpoint = false)
     {
         manifest = ManifestComposition.Resolve(manifest); GraphValidator.Validate(manifest);
         manifest = SpecProfilePolicy.For(manifest, spec.Id);
@@ -18,18 +19,25 @@ public sealed class GraphExecutor(IAgentRunner agents, IVerifier verifier, IGrap
         var available = root.CreditBudget ?? manifest.CreditBudget ?? decimal.MaxValue;
         if (manifest.CreditBudget is { } specBudget) available = Math.Min(available, Math.Max(0, specBudget - CreditLedger.Spent(store, spec.Id)));
         var budget = new Budget(available); var ledger = new TaskLedger(store, spec); var memory = new MemoryCatalog(store, manifest); var roleRuns = new RoleRunCounter(manifest, store, spec.Id); var traces = new TraceStore(manifest.Workspace); var runId = Guid.NewGuid().ToString("N"); var watch = Stopwatch.StartNew(); traces.Begin(manifest, spec, root.Id, runId, deferWrite: true); GraphExecutionResult? completed = null; Exception? failure = null;
-        try { completed = await ExecuteGraphAsync(manifest, root, spec, store, traces, runId, 0, root.Id, new(StringComparer.Ordinal) { ["spec"] = spec.Id, ["graph"] = root.Id }, budget, new(), ledger, memory, roleRuns, ct, allowSplit); return completed with { RemainingCredits = budget.Remaining }; }
+        try { completed = await ExecuteGraphAsync(manifest, root, spec, store, traces, runId, 0, root.Id, new(StringComparer.Ordinal) { ["spec"] = spec.Id, ["graph"] = root.Id }, budget, new(), ledger, memory, roleRuns, ct, allowSplit, retainSuccessCheckpoint); return completed with { RemainingCredits = budget.Remaining }; }
         catch (Exception ex) { failure = ex; throw; }
         finally { traces.Complete(manifest, spec, store, runId, root.Id, completed, failure, watch.ElapsedMilliseconds); }
     }
-    private async Task<GraphExecutionResult> ExecuteGraphAsync(Manifest manifest, GraphDefinition graph, SpecDefinition spec, Store store, TraceStore traces, string runId, int depth, string nodePath, Dictionary<string, string> input, Budget parentBudget, ConcurrentDictionary<(string, string), int> calls, TaskLedger ledger, MemoryCatalog memory, RoleRunCounter roleRuns, CancellationToken ct, bool allowSplit = false)
+    private async Task<GraphExecutionResult> ExecuteGraphAsync(Manifest manifest, GraphDefinition graph, SpecDefinition spec, Store store, TraceStore traces, string runId, int depth, string nodePath, Dictionary<string, string> input, Budget parentBudget, ConcurrentDictionary<(string, string), int> calls, TaskLedger ledger, MemoryCatalog memory, RoleRunCounter roleRuns, CancellationToken ct, bool allowSplit = false, bool retainSuccessCheckpoint = false)
     {
         if (depth > manifest.MaxSubgraphDepth || depth > (graph.MaxDepth ?? manifest.MaxSubgraphDepth)) throw new InvalidOperationException($"Profundidade maxima excedida no grafo '{graph.Id}'.");
         var roles = GraphValidator.Roles(manifest, graph.RoleSet); var nodes = graph.Nodes.ToDictionary(n => n.Id, StringComparer.Ordinal); var pipeline = LoopMiddlewarePipeline.From(manifest, graph); var limit = graph.CreditBudget ?? parentBudget.Remaining; var budget = new Budget(Math.Min(parentBudget.Remaining, limit)); var start = budget.Remaining; var visits = new Dictionary<string, int>(StringComparer.Ordinal); var visited = new List<string>(); var transitions = new List<GraphTransition>(); var results = new List<GraphNodeResult>(); BranchExecutionResult[]? branches = null; var leases = new ConcurrentBag<GitWorktreeLease>(); var current = graph.EntryNode; Verdict? verdict = null; AgentResult? agent = null; bool? gateOk = null; int? exitCode = null;
         var resumeFile = Path.Combine(StateRoot(manifest, spec, nodePath), "resume.json"); var specHash = SpecHash(spec); AgentResult? rejectedSubmission = null;
-        if (Resume(resumeFile, graph, specHash) is { } resumed)
+        GraphNodeResult[] priorResults = [];
+        var saved = Resume(resumeFile, graph, specHash);
+        if (saved is { RestartReason: { } reason })
+        {
+            store.Event(runId, "GraphRestarted", new { graph = graph.Id, nodePath, interruptedRun = saved.RunId, reason }, spec.Id);
+        }
+        else if (saved is { } resumed)
         {
             current = resumed.Node; foreach (var pair in resumed.Input) input[pair.Key] = pair.Value; agent = resumed.Agent; verdict = resumed.Verdict; gateOk = resumed.GateOk; exitCode = resumed.ExitCode; rejectedSubmission = resumed.RejectedSubmission;
+            priorResults = resumed.Results ?? ResumeResults(store, spec, graph, nodePath, resumed);
             var resumedData = new { graph = graph.Id, node = current, nodePath, depth, interruptedAt = resumed.At, interruptedRun = resumed.RunId }; store.Event(runId, "GraphResumed", resumedData, spec.Id);
         }
         var maxSteps = graph.MaxVisits.HasValue ? checked(graph.MaxVisits.Value * graph.Nodes.Length) : 10000; WriteState(manifest, spec, graph, nodePath, input, depth, budget.Remaining);
@@ -147,7 +155,9 @@ public sealed class GraphExecutor(IAgentRunner agents, IVerifier verifier, IGrap
                         try { await pipeline.BeforeCommitAsync(context, ct); }
                         catch (Exception ex) { var rejectedData = new { graph = graph.Id, node = current, nodePath, phase = "commit", error = Redaction.Apply(ex.Message) }; store.Event(runId, "MiddlewareRejected", rejectedData, spec.Id); throw; }
                     }
-                    input["terminalNode"] = current; File.Delete(resumeFile); return Finish(current);
+                    input["terminalNode"] = current;
+                    if (!retainSuccessCheckpoint) File.Delete(resumeFile);
+                    return Finish(current);
                 }
                 TakeEdge(NextEdge(visit) ?? throw new InvalidOperationException($"Nenhuma guarda correspondeu no '{current}'."));
             }
@@ -155,7 +165,7 @@ public sealed class GraphExecutor(IAgentRunner agents, IVerifier verifier, IGrap
         }
         finally { foreach (var lease in leases) await lease.DisposeAsync(); }
 
-        void Checkpoint() => Store.Atomic(resumeFile, Json.Encode(new GraphResume(graph.Id, current, DateTimeOffset.UtcNow, runId, specHash, new(input, StringComparer.Ordinal), agent, verdict, gateOk, exitCode, rejectedSubmission)));
+        void Checkpoint() => Store.Atomic(resumeFile, Json.Encode(new GraphResume(graph.Id, current, DateTimeOffset.UtcNow, runId, specHash, new(input, StringComparer.Ordinal), agent, verdict, gateOk, exitCode, rejectedSubmission, [.. priorResults, .. results])));
         GraphEdge? NextEdge(int visit)
         {
             var outgoing = graph.Edges.Where(e => e.From == current).OrderByDescending(e => e.Priority).ToArray();
@@ -167,7 +177,7 @@ public sealed class GraphExecutor(IAgentRunner agents, IVerifier verifier, IGrap
             store.Event(runId, "EdgeTaken", new { graph = graph.Id, from = current, to = edge.To, nodePath, depth, reason }, spec.Id);
             current = edge.To;
         }
-        GraphExecutionResult Finish(string terminal) { var spent = start - budget.Remaining; if (!ReferenceEquals(parentBudget, budget)) parentBudget.Spend(spent); WriteState(manifest, spec, graph, nodePath, input, depth, budget.Remaining); var execution = new GraphExecutionResult(graph.Id, terminal, visited.ToArray(), transitions.ToArray(), results.ToArray(), budget.Remaining, new(input, StringComparer.Ordinal)); traces.Buffer(manifest, spec, runId, "GraphStopped", new { graph = graph.Id, nodePath, terminal, stopReason = terminal, remainingCredits = budget.Remaining, state = execution.State, openFindings = ledger.Open.Select(e => e.Key).ToArray(), depth }, graph.Id, nodePath); return execution; }
+        GraphExecutionResult Finish(string terminal) { var spent = start - budget.Remaining; if (!ReferenceEquals(parentBudget, budget)) parentBudget.Spend(spent); WriteState(manifest, spec, graph, nodePath, input, depth, budget.Remaining); var execution = new GraphExecutionResult(graph.Id, terminal, visited.ToArray(), transitions.ToArray(), results.ToArray(), budget.Remaining, new(input, StringComparer.Ordinal)) { PriorNodeResults = priorResults.Length == 0 ? null : priorResults }; traces.Buffer(manifest, spec, runId, "GraphStopped", new { graph = graph.Id, nodePath, terminal, stopReason = terminal, remainingCredits = budget.Remaining, state = execution.State, openFindings = ledger.Open.Select(e => e.Key).ToArray(), depth }, graph.Id, nodePath); return execution; }
         bool Matches(EdgeGuard guard, int fromVisits) => guard.Verdict.HasValue ? verdict == guard.Verdict : guard.GateOk.HasValue ? gateOk == guard.GateOk : guard.ExitCode.HasValue ? exitCode == guard.ExitCode : guard.NodeVisits.HasValue ? fromVisits < guard.NodeVisits.Value : guard.RemainingCredits.HasValue ? budget.Remaining >= guard.RemainingCredits.Value : guard.OpenFindings.HasValue ? ledger.OpenBy(input.GetValueOrDefault("findingSource")).Length == guard.OpenFindings.Value : false;
         async Task<GraphNodeResult> Node(GraphNode node, int visit, LoopContext context)
         {
@@ -287,7 +297,51 @@ public sealed class GraphExecutor(IAgentRunner agents, IVerifier verifier, IGrap
     }
     private static string StateRoot(Manifest manifest, SpecDefinition spec, string nodePath) { var objective = manifest.Objectives?.FirstOrDefault(o => o.Specs.Contains(spec.Id, StringComparer.Ordinal)); var root = objective is null ? Path.Combine(manifest.Workspace, ".spec-engine", "graphs", Paths.Id(spec.Id)) : Path.Combine(manifest.Workspace, ".spec-engine", "objectives", Paths.Id(objective.Id), Paths.Id(spec.Id)); foreach (var segment in nodePath.Split('/', StringSplitOptions.RemoveEmptyEntries)) root = Path.Combine(root, Paths.Id(segment)); return root; }
     private static void WriteState(Manifest manifest, SpecDefinition spec, GraphDefinition graph, string nodePath, Dictionary<string, string> state, int depth, decimal remaining) => Store.Atomic(Path.Combine(StateRoot(manifest, spec, nodePath), "state.json"), Json.Encode(new { graph = graph.Id, nodePath, depth, state, remaining }));
-    private sealed record GraphResume(string Graph, string Node, DateTimeOffset At, string RunId, string SpecHash, Dictionary<string, string> Input, AgentResult? Agent, Verdict? Verdict, bool? GateOk, int? ExitCode, AgentResult? RejectedSubmission = null);
+    internal static void ClearSequenceCheckpoint(Manifest manifest, SpecDefinition spec, string graphId) =>
+        File.Delete(Path.Combine(StateRoot(manifest, spec, graphId), "resume.json"));
+
+    internal static void RestartSequenceCheckpoint(Manifest manifest, SpecDefinition spec, string graphId, string reason)
+    {
+        var file = Path.Combine(StateRoot(manifest, spec, graphId), "resume.json");
+        var checkpoint = Json.Decode<GraphResume>(File.ReadAllText(file));
+        Store.Atomic(file, Json.Encode(checkpoint with { RestartReason = reason }));
+    }
+
+    private sealed record GraphResume(string Graph, string Node, DateTimeOffset At, string RunId, string SpecHash, Dictionary<string, string> Input, AgentResult? Agent, Verdict? Verdict, bool? GateOk, int? ExitCode, AgentResult? RejectedSubmission = null, GraphNodeResult[]? Results = null, string? RestartReason = null);
+    // Checkpoints anteriores guardavam o roteamento, mas não os comprovantes dos gates.
+    private static GraphNodeResult[] ResumeResults(Store store, SpecDefinition spec, GraphDefinition graph, string nodePath, GraphResume resume)
+    {
+        var journal = store.Journal().Where(e => e.SpecId == spec.Id).ToArray();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        return Read(resume.RunId, resume.At).ToArray();
+
+        IEnumerable<GraphNodeResult> Read(string runId, DateTimeOffset before)
+        {
+            if (!seen.Add(runId)) throw new InvalidDataException("Ciclo no histórico de retomada: " + runId);
+            var events = journal.Where(e => e.ExecutionId == runId && e.At < before &&
+                e.Data.TryGetProperty("graph", out var g) && g.GetString() == graph.Id &&
+                e.Data.TryGetProperty("nodePath", out var p) && p.GetString() == nodePath).ToArray();
+            var previous = events.FirstOrDefault(e => e.Kind == "GraphResumed");
+            if (previous is not null)
+                foreach (var result in Read(previous.Data.GetProperty("interruptedRun").GetString()!, previous.Data.GetProperty("interruptedAt").GetDateTimeOffset()))
+                    yield return result;
+            foreach (var entry in events.Where(e => e.Kind == "NodeCompleted"))
+            {
+                var data = entry.Data;
+                var id = data.GetProperty("node").GetString()!;
+                var node = graph.Nodes.SingleOrDefault(n => n.Id == id)
+                    ?? throw new InvalidDataException("Nó do histórico de retomada não existe no grafo: " + id);
+                var commands = data.TryGetProperty("commands", out var c) && c.ValueKind == JsonValueKind.Array
+                    ? c.EnumerateArray().Select(x => new CommandResult(x.GetProperty("id").GetString()!, x.GetProperty("exitCode").GetInt32(),
+                        x.GetProperty("timedOut").GetBoolean(), "", x.GetProperty("elapsedMs").GetInt64())).ToArray() : null;
+                yield return new(id, node.Type,
+                    Verdict: data.TryGetProperty("verdict", out var v) && v.ValueKind != JsonValueKind.Null ? Json.Decode<Verdict>(v.GetRawText()) : null,
+                    GateOk: data.TryGetProperty("gateOk", out var ok) && ok.ValueKind != JsonValueKind.Null ? ok.GetBoolean() : null,
+                    Commands: commands,
+                    Outcome: data.TryGetProperty("outcome", out var o) ? Json.Decode<LoopOutcome>(o.GetRawText()) : LoopOutcome.Active);
+            }
+        }
+    }
     private static string SpecHash(SpecDefinition spec) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(Json.Encode(spec))));
     // Execução que não chegou a um nó terminal (falha, limite, processo encerrado) retoma no nó em que parou, com o estado de entrada dele; mudar a spec descarta a retomada.
     private static GraphResume? Resume(string file, GraphDefinition graph, string specHash)

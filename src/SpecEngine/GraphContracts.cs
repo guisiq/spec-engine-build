@@ -124,6 +124,9 @@ public sealed record GraphNodeResult(string NodeId, GraphNodeType Type, Verdict?
 public sealed record GraphExecutionResult(string GraphId, string TerminalNode, string[] VisitedNodes, GraphTransition[] Transitions, GraphNodeResult[] NodeResults, decimal RemainingCredits = decimal.MaxValue, Dictionary<string, string>? State = null)
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public GraphNodeResult[]? PriorNodeResults { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public SplitProposal? Split { get; init; }
 }
 public sealed record HarnessOptimizationEvidence(string Kind, string Reference, string Hash);

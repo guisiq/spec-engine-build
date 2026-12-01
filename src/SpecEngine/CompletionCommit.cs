@@ -49,6 +49,18 @@ public static class CompletionCommit
         writes = await ReconcileAsync(m, spec, store, writes, executionId, ct);
         if (writes.Length == 0)
             store.Event(executionId, "CommitUnchanged", new { reason = "Nenhuma escrita registrada para commit; alterações preexistentes não são adotadas." }, spec.Id);
+        for (var i = 0; i < writes.Length; i++)
+        {
+            var write = writes[i];
+            var full = Paths.Resolve(m, write.Path);
+            if (!File.Exists(full))
+                throw new InvalidOperationException("Conteúdo divergiu da escrita registrada; commit recusado: " + write.Path);
+            var current = Identity.FileHash(full);
+            if (current == write.Hash) continue;
+            if (!ExternalEdits.Accept(m, store, "commit-output", write.Path, write.Hash, current, spec.Id))
+                throw new InvalidOperationException("Conteúdo divergiu da escrita registrada; commit recusado: " + write.Path);
+            writes[i] = write with { Hash = current };
+        }
         var batches = new List<OwnedWrite[]>();
         foreach (var group in writes.GroupBy(w => w.Repository))
         {
@@ -79,6 +91,7 @@ public static class CompletionCommit
                 await CheckExternalGitlinksAsync(batch[0].Repository, head, ct);
             }
         }
+        store.Write(spec.Id, WritesFile, writes);
         var receipts = (store.Read<CommitReceipt[]>(spec.Id, ReceiptsFile) ?? []).ToList();
         var committedRepos = new List<(string Repository, string? ExternalBase, string? ExternalHead)>();
         foreach (var batch in batches)

@@ -89,6 +89,10 @@ incompleta é sinalizada e relida na próxima seleção/leitura; corrupção nas
 é erro. O navegador não consulta processos/PIDs nem bloqueios de arquivos:
 gates sem término e sem sinal por mais de dois minutos aparecem como
 **sem confirmação**, não como comprovadamente ativos ou encerrados.
+O painel aceita eventos de gate planos ou com `timestamp`, `type` e `detail`,
+incluindo os logs padronizados em `runs/gates/`. Quando o gate não emite
+progresso ou heartbeat durante uma etapa, não é possível determinar seu avanço
+ou confirmar que ela continua ativa somente pelo painel.
 Os diagnósticos de arquivos e transformação podem ser executados sem dependências:
 `node --test report/report-data.test.js`.
 Para validar também o servidor HTTP real:
@@ -304,7 +308,7 @@ com `autoCommit: false`. As demais alterações seguem `execution.externalEdits`
 - `Warn`: essas situações são registradas e a execução
   segue. O `clean-worktree` emite `ExternalEditDetected` com os arquivos; as
   demais travas emitem `ExternalEditAccepted` (`contract`, `output`,
-  `split-contract`, `split-manifest`, `unconfirmed-tool`) uma vez por valor e
+  `split-contract`, `split-manifest`, `unconfirmed-tool`, `commit-output`) uma vez por valor e
   guardam o aceite em `.spec-engine/accepted-external-edits.json`. A conclusão
   passa a registrar o contrato atual. Specs já concluídas **não** são
   reexecutadas automaticamente quando o contrato muda; use `--from` para isso.
@@ -447,6 +451,20 @@ Os mesmos limites podem ser fixos no manifesto:
 - O limite não entra no hash do contrato da spec: alterá-lo não invalida
   conclusões já registradas.
 
+Na retomada, o checkpoint preserva os resultados dos nós anteriores, inclusive
+os comandos dos gates, separados das etapas executadas na nova tentativa.
+Checkpoints antigos recuperam esses comprovantes do journal da cadeia de
+retomadas; o estado `gatePassed` sozinho não substitui os resultados dos comandos.
+A sequência mantém o checkpoint durante toda a finalização, inclusive se falharem
+o commit, os adendos ou a publicação da conclusão. O contrato e o snapshot de saídas
+iniciais também são preservados para conferir uma finalização retomada. O checkpoint
+de uma spec concluída só é removido quando o plano avança para outra spec, depois de
+persistir a prova de conclusão da anterior. O último checkpoint permanece ao terminar
+o plano; executar novamente uma spec concluída não repete seus agentes.
+Uma falha na validação do resultado mantém o checkpoint marcado para reiniciar
+explicitamente o grafo na próxima tentativa (`GraphRestarted`): gates ausentes,
+falhos ou anteriores ao último agente com escrita continuam impedindo a conclusão.
+
 `orchestrator.describe` expõe regras efetivas, permissões, fontes protegidas,
 gates e limites. `runs.history` (paginação `skip`/`limit`, até 20 execuções)
 e `runs.inspect` (`executionId`) expõem apenas metadados da spec corrente
@@ -500,9 +518,13 @@ revisão independente e gates finais. Não existe ferramenta Git livre para o
 agente. O padrão da engine é desativado; o manifesto V5 habilita explicitamente.
 
 O broker registra antes de cada `files.write` o arquivo, hash, repositório,
-HEAD e se estava limpo. Somente essas escritas, ainda idênticas às aprovadas,
-podem entrar no commit. Arquivo já modificado antes da primeira escrita,
-alteração concorrente ou índice modificado no mesmo arquivo **bloqueiam** o
+HEAD e se estava limpo. Somente arquivos com essas escritas registradas
+podem entrar no commit. Com `externalEdits: "Block"`, o conteúdo deve permanecer
+idêntico ao registrado. Com `Warn`, a divergência em arquivo existente é aceita
+como `ExternalEditAccepted` (`commit-output`, hashes anterior e atual) e o
+conteúdo atual passa a ser o alvo do commit, inclusive mudanças por scripts.
+Esse aceite não reexecuta os gates nem a revisão. Arquivo ausente, já modificado antes da primeira escrita,
+alteração posterior ao aceite ou índice modificado no mesmo arquivo **bloqueiam** o
 commit e impedem Done; em raízes externas, também é rejeitado HEAD movido por
 outro processo. Não se limpa nem reverte
 trabalho para contornar o bloqueio. Arquivos com alterações preexistentes de

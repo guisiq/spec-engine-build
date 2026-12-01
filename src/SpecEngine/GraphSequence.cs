@@ -5,6 +5,8 @@ public sealed record GraphCompletion(string SpecId, string GraphId, string Contr
 public static class GraphSequence
 {
     public const string CompletionFile = "graph-completion.json";
+    private const string PendingCompletionFile = "graph-pending-completion.json";
+    private sealed record PendingCompletion(string SpecHash, string GraphId, string ContractHash, Dictionary<string, string> Before);
 
     public static void Validate(Manifest manifest)
     {
@@ -104,6 +106,7 @@ public static class GraphSequence
         var store = new Store(workspace);
         using var sequenceWriter = store.Lock("graph-sequence");
         var reported = new HashSet<string>(StringComparer.Ordinal);
+        (SpecDefinition Spec, string GraphId)? previous = null;
         while (true)
         {
             ct.ThrowIfCancellationRequested();
@@ -135,10 +138,17 @@ public static class GraphSequence
                     break;
                 }
                 log?.Invoke("Executando " + spec.Id + " pelo grafo " + GraphFor(manifest, spec.Id) + "...");
+                if (previous is { } completed && completed.Spec.Id != spec.Id)
+                {
+                    GraphExecutor.ClearSequenceCheckpoint(manifest, completed.Spec, completed.GraphId);
+                    File.Delete(Path.Combine(store.SpecDir(completed.Spec.Id), PendingCompletionFile));
+                    previous = null;
+                }
                 var result = await RunSpecAsync(manifest, spec, executor, store, ct, null, manifestPath, hash);
                 report?.Invoke(spec, result);
                 if (result?.Split is not null) { replan = true; break; }
                 reported.Add(spec.Id);
+                previous = (spec, GraphFor(manifest, spec.Id));
             }
             if (!replan) return;
         }
@@ -165,11 +175,19 @@ public static class GraphSequence
             if (!IsDone(manifest, required)) throw new InvalidOperationException("Dependência sem conclusão de grafo válida: " + dependency);
         }
         var graphId = GraphFor(manifest, spec.Id);
-        var contract = Contract(manifest, spec);
         var excluded = manifest.HashIgnore ?? [];
-        var before = Identity.Snapshot(manifest.Workspace, excluded);
-        Identity.AddExternalSnapshots(before, manifest, excluded);
-        var result = await executor.ExecuteAsync(manifest, graphId, spec, ct, manifestPath is not null && manifest.Execution?.AutoApproveSplits == true);
+        var specHash = Identity.Text(Json.Encode(spec));
+        var pendingCompletion = store.Read<PendingCompletion>(spec.Id, PendingCompletionFile);
+        if (pendingCompletion is null || pendingCompletion.SpecHash != specHash || pendingCompletion.GraphId != graphId)
+        {
+            var snapshot = Identity.Snapshot(manifest.Workspace, excluded);
+            Identity.AddExternalSnapshots(snapshot, manifest, excluded);
+            pendingCompletion = new(specHash, graphId, Contract(manifest, spec), new(snapshot, StringComparer.Ordinal));
+            store.Write(spec.Id, PendingCompletionFile, pendingCompletion);
+        }
+        var contract = pendingCompletion.ContractHash;
+        var before = pendingCompletion.Before;
+        var result = await executor.ExecuteAsync(manifest, graphId, spec, ct, manifestPath is not null && manifest.Execution?.AutoApproveSplits == true, retainSuccessCheckpoint: true);
         if (result.Split is { } proposal)
         {
             contract = Sealed("Contrato da spec mudou antes da divisão: ");
@@ -178,7 +196,12 @@ public static class GraphSequence
             SplitPlanner.ApplyGraph(manifestPath, manifest, spec, store, checkpoint, recovering: false);
             return result;
         }
-        EnsureSucceeded(manifest, store, spec, result);
+        try { EnsureSucceeded(manifest, store, spec, result); }
+        catch (Exception ex) when (ex is InvalidDataException or InvalidOperationException)
+        {
+            GraphExecutor.RestartSequenceCheckpoint(manifest, spec, graphId, ex.Message);
+            throw;
+        }
         var addenda = await VerifyAddenda.RunAsync(store, manifest, spec.Id, addendumRunner ?? new DotnetAddendumRunner(), ct);
         if (addenda.Any(a => a.ExitCode != 0 || a.TimedOut))
             throw new InvalidOperationException("Adendo de verificação falhou: " + string.Join(", ", addenda.Where(a => a.ExitCode != 0 || a.TimedOut).Select(a => a.Id)));
@@ -258,8 +281,9 @@ public static class GraphSequence
         var graph = manifest.Graphs!.Single(g => g.Id == result.GraphId);
         Engine.ValidateHandoff(handoff, manifest.HandoffHeadings, Engine.HandoffMaxBytes(manifest, graph));
         var roles = GraphValidator.Roles(manifest, graph.RoleSet);
-        var lastWrite = Array.FindLastIndex(result.NodeResults, n => graph.Nodes.FirstOrDefault(x => x.Id == n.NodeId) is { Type: GraphNodeType.Agent } node && roles[node.EffectiveRole].Capabilities.Contains(RoleCapability.Write));
-        var gates = result.NodeResults.Skip(lastWrite + 1).SelectMany(n => n.Commands ?? []).GroupBy(c => c.Id, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.Last(), StringComparer.Ordinal);
+        GraphNodeResult[] history = [.. result.PriorNodeResults ?? [], .. result.NodeResults];
+        var lastWrite = Array.FindLastIndex(history, n => graph.Nodes.FirstOrDefault(x => x.Id == n.NodeId) is { Type: GraphNodeType.Agent } node && roles[node.EffectiveRole].Capabilities.Contains(RoleCapability.Write));
+        var gates = history.Skip(lastWrite + 1).SelectMany(n => n.Commands ?? []).GroupBy(c => c.Id, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.Last(), StringComparer.Ordinal);
         foreach (var id in spec.Criteria.SelectMany(c => c.VerifyIds).Distinct(StringComparer.Ordinal))
             if (!gates.TryGetValue(id, out var gate) || gate.ExitCode != 0 || gate.TimedOut)
                 throw new InvalidDataException("Gate obrigatório ausente ou falhou após a última escrita: " + id);

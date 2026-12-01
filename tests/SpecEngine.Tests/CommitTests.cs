@@ -214,6 +214,128 @@ public class CommitTests
     }
 
     [Fact]
+    public async Task WarnCommitsCurrentRecordedFileAndJournalsAcceptedDrift()
+    {
+        using var f = new Fixture();
+        await InitAsync(f.Root);
+        var m = f.Manifest with { AutoCommit = true, Execution = new() { ExternalEdits = ExternalEditPolicy.Warn } };
+        var store = new Store(f.Root);
+        await new ToolBroker(m, m.Specs[0], Role.Implementer, store, "impl")
+            .CallAsync("files.write", "{\"path\":\"src/base.cs\",\"content\":\"owned\"}", default);
+        File.WriteAllText(Path.Combine(f.Root, "src", "base.cs"), "script change");
+        File.WriteAllText(Path.Combine(f.Root, "src", "unregistered.cs"), "not owned");
+
+        Assert.Single(await CompletionCommit.ApplyAsync(m, m.Specs[0], store, "resume", default));
+        Assert.Equal("script change", await GitAsync(f.Root, "show", "HEAD:src/base.cs"));
+        Assert.Equal("src/base.cs", (await GitAsync(f.Root, "show", "--format=", "--name-only", "HEAD")).Trim());
+        var accepted = Assert.Single(store.Journal(), e => e.Kind == "ExternalEditAccepted");
+        Assert.Equal("commit-output", accepted.Data.GetProperty("kind").GetString());
+        Assert.Equal(Identity.Text("owned"), accepted.Data.GetProperty("previous").GetString());
+        Assert.Equal(Identity.Text("script change"), accepted.Data.GetProperty("current").GetString());
+        Assert.Empty(store.Read<OwnedWrite[]>("001", CompletionCommit.WritesFile)!);
+    }
+
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("staged")]
+    [InlineData("preexisting")]
+    public async Task WarnDoesNotBypassOtherCommitGuards(string scenario)
+    {
+        using var f = new Fixture();
+        await InitAsync(f.Root);
+        var full = Path.Combine(f.Root, "src", "base.cs");
+        if (scenario == "preexisting") File.WriteAllText(full, "preexisting change");
+        var m = f.Manifest with { AutoCommit = true, Execution = new() { ExternalEdits = ExternalEditPolicy.Warn } };
+        var store = new Store(f.Root);
+        await new ToolBroker(m, m.Specs[0], Role.Implementer, store, "impl")
+            .CallAsync("files.write", "{\"path\":\"src/base.cs\",\"content\":\"owned\"}", default);
+        File.WriteAllText(full, "script change");
+        if (scenario == "missing") File.Delete(full);
+        if (scenario == "staged") await GitAsync(f.Root, "add", "--", "src/base.cs");
+        var head = await GitAsync(f.Root, "rev-parse", "HEAD");
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            CompletionCommit.ApplyAsync(m, m.Specs[0], store, "resume", default));
+        Assert.Contains(scenario switch { "missing" => "divergiu", "staged" => "Índice", _ => "antes da primeira escrita" }, error.Message);
+        Assert.Equal(head, await GitAsync(f.Root, "rev-parse", "HEAD"));
+        if (scenario != "missing") Assert.Equal("script change", File.ReadAllText(full));
+        if (scenario == "staged") Assert.Contains("src/base.cs", await GitAsync(f.Root, "diff", "--cached", "--name-only"));
+    }
+
+    [Fact]
+    public async Task ResumedGateStillRequiresSuccessAfterTheLatestWriter()
+    {
+        using var f = new Fixture();
+        await InitAsync(f.Root);
+        var m = Applied(f.Manifest with { AutoCommit = true });
+        var calls = 0;
+        var gates = 0;
+        var runner = new FakeRunner(async (r, tools) =>
+        {
+            calls++;
+            if (r.Role == Role.Implementer)
+                await tools.CallAsync("files.write", "{\"path\":\"src/base.cs\",\"content\":\"owned\"}", default);
+            return Pass;
+        });
+        var verifier = new CountingVerifier(() => ++gates == 1 ? throw new IOException("interrupted gate") : 0);
+        await Assert.ThrowsAsync<IOException>(() => RunAsync(m, runner, verifier));
+
+        var resumed = await RunAsync(m, runner, verifier);
+        Assert.Equal("done", resumed!.TerminalNode);
+        Assert.Single(resumed.PriorNodeResults!);
+        Assert.Equal(2, calls);
+        Assert.True(GraphSequence.IsDone(m, m.Specs[0]));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CommitRetryPreservesGateEvidenceWithoutRepeatingAgents(bool legacyCheckpoint)
+    {
+        using var f = new Fixture();
+        await InitAsync(f.Root);
+        var m = Applied(f.Manifest with { AutoCommit = true });
+        var calls = 0;
+        var gates = 0;
+        var full = Path.Combine(f.Root, "src", "base.cs");
+        var runner = new FakeRunner(async (r, tools) =>
+        {
+            calls++;
+            if (r.Role == Role.Implementer)
+                await tools.CallAsync("files.write", "{\"path\":\"src/base.cs\",\"content\":\"owned\"}", default);
+            return Pass;
+        });
+        var verifier = new CountingVerifier(() =>
+        {
+            gates++;
+            if (gates == 2) File.WriteAllText(full, "external change");
+            return 0;
+        });
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() => RunAsync(m, runner, verifier));
+            Assert.Contains("divergiu", error.Message);
+            var checkpoint = Assert.Single(Directory.GetFiles(new Store(f.Root).Root, "resume.json", SearchOption.AllDirectories));
+            if (legacyCheckpoint)
+            {
+                var json = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(checkpoint))!.AsObject();
+                json.Remove("results");
+                Store.Atomic(checkpoint, json.ToJsonString());
+            }
+        }
+        File.WriteAllText(full, "owned");
+
+        var resumed = await RunAsync(m, runner, verifier);
+        Assert.Equal("done", resumed!.TerminalNode);
+        Assert.Equal(2, resumed.PriorNodeResults!.Count(r => r.Commands is { Length: > 0 }));
+        Assert.DoesNotContain(resumed.NodeResults, r => r.Commands is { Length: > 0 });
+        Assert.Equal(2, calls);
+        Assert.Equal(2, gates);
+        Assert.True(GraphSequence.IsDone(m, m.Specs[0]));
+        Assert.Single(Directory.GetFiles(new Store(f.Root).Root, "resume.json", SearchOption.AllDirectories));
+    }
+
+    [Fact]
     public async Task InterruptedCommitIsReconciledWithoutDuplicatingIt()
     {
         using var f = new Fixture();

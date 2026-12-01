@@ -394,7 +394,31 @@
       if (await reader.directory("runs", true)) projects.push({ base:"runs", local:path => String(path).replace(/^research\/[^/]+\//, "") });
       for (const { base, local } of projects) {
         if (!await reader.directory(base, true)) continue;
-        const rows = (await reader.lines(`${base}/gate-events.jsonl`, warnings, true)).slice(-5000), keep = [...new Set(rows.map(row => row.gateRun))].slice(-15), kept = rows.filter(row => keep.includes(row.gateRun)); events.push(...kept);
+        const rows = (await reader.lines(`${base}/gate-events.jsonl`, warnings, true)).slice(-5000).map(row => {
+          if (!row.event && row.type && row.detail && typeof row.detail === "object") {
+            const detail = row.detail, normalized = { ...detail, gateRun:row.gateRun, event:row.type, at:row.timestamp };
+            const run = String(row.gateRun ?? "");
+            for (const field of ["log", "stepLog", "logDir", "summary"]) {
+              const value = normalized[field];
+              if (typeof value !== "string" || !/^(?:[a-z]:[\\/]|[\\/])|^\\\\/i.test(value)) continue;
+              const path = value.replace(/\\/g, "/"), suffix = `/runs/gates/${run}`, index = path.toLowerCase().lastIndexOf(suffix.toLowerCase()), rest = index < 0 ? null : path.slice(index + suffix.length);
+              if (!/^[\w.-]+$/.test(run) || run === "." || run === ".." || rest == null || !/^(?:\/[^/\\]+)?$/.test(rest) || rest === "/." || rest === "/..") {
+                warnings.add(`Caminho absoluto de gate nao pode ser associado a ${base}: ${value}`);
+                delete normalized[field];
+              } else normalized[field] = `${base}/gates/${run}${rest}`;
+            }
+            if (normalized.event === "step-start") { normalized.name ??= normalized.step; normalized.kind ??= "etapa"; }
+            if (normalized.event === "step-end") { normalized.seconds ??= normalized.elapsedSeconds; if (normalized.error && !normalized.errors) normalized.errors = [normalized.error]; }
+            return normalized;
+          }
+          return row;
+        });
+        const valid = rows.filter(row => {
+          if (row.gateRun && row.event && Number.isFinite(Date.parse(row.at))) return true;
+          warnings.add(`Evento de gate incompleto em ${base}/gate-events.jsonl; ignorado.`);
+          return false;
+        });
+        const keep = [...new Set(valid.map(row => row.gateRun))].slice(-15), kept = valid.filter(row => keep.includes(row.gateRun)); events.push(...kept);
         const ended = new Set(kept.filter(row => row.event === "step-end").map(row => `${row.gateRun}/${row.step}`));
         for (const row of kept) if (row.event === "step-start" && row.log && (!ended.has(`${row.gateRun}/${row.step}`) || row.gateRun === keep.at(-1))) tails[row.log] = await reader.tail(local(row.log));
         for (const row of kept) if (row.event === "gate-start" && row.logDir) for (const name of await reader.files(local(row.logDir), true))

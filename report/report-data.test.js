@@ -51,6 +51,61 @@ test("reads standardized gate logs when the workspace is the research project it
   assert.equal(data.activity.events.length, 2); assert.equal(logs[`${dir}/gate.log`], "linha do gate\n"); assert.match(logs[`${dir}/001-build.log`], /ok/); assert.equal(JSON.parse(logs[`${dir}/summary.json`]).status, "ok");
   assert.ok(!data.activity.rest.orphans.some(o => o.experiment === "gates"));
 });
+test("reads and renders nested gate events with absolute log paths", async () => {
+  const f = projectFixture(), dir = "runs/gates/g1", absolute = "D:\\repo\\research\\project\\runs\\gates\\g1";
+  const event = (type, timestamp, detail) => ({ type, timestamp, gateRun:"g1", detail });
+  f.set("runs/gate-events.jsonl", jsonl([
+    event("gate-start", "2026-11-03T13:00:00Z", { mode:"full", logDir:absolute, log:`${absolute}\\gate.log` }),
+    event("step-start", "2026-11-03T13:00:01Z", { step:"build", source:"run", log:`${absolute}\\build.log`, stepLog:`${absolute}\\build.log` }),
+    event("step-end", "2026-11-03T13:00:03Z", { step:"build", status:"passed", elapsedSeconds:2 }),
+    event("gate-end", "2026-11-03T13:00:04Z", { status:"passed" }),
+  ]));
+  f.set(`${dir}/gate.log`, "gate ok\n"); f.set(`${dir}/build.log`, "build ok\n");
+  f.set(`${dir}/summary.json`, { status:"passed", steps:[{ step:"build", status:"passed", elapsedSeconds:2 }] });
+  const data = await new ReportSource(f.root).read();
+  assert.equal(data.activity.events[1].name, "build");
+  assert.equal(data.activity.events[1].stepLog, `${dir}/build.log`);
+  assert.equal(data.activity.rest.gateLogs[`${dir}/build.log`], "build ok\n");
+  const page = reportPage(null); page.context.data = data; page.run("renderReport(data)");
+  assert.match(page.element("#gateHead").innerHTML, /class="ok">passed/);
+  assert.match(page.element("#steps").innerHTML, /build/);
+  assert.match(page.element("#steps").innerHTML, /class="ok">passed/);
+  assert.doesNotMatch(page.element("#now").innerHTML, /rodando há/);
+  page.element("#gateLogBtn").onclick();
+  assert.match(page.element("#itemModalBody").innerHTML, /gate ok/);
+  assert.match(page.element("#itemModalBody").innerHTML, /2\.0 s/);
+});
+test("shows a real running nested gate step and rejects unassociated absolute logs", async () => {
+  const f = projectFixture(), at = new Date().toISOString();
+  f.set("runs/gate-events.jsonl", jsonl([
+    { type:"gate-start", gateRun:"g1", timestamp:at, detail:{ logDir:"D:\\outside\\other" } },
+    { type:"step-start", gateRun:"g1", timestamp:at, detail:{ step:"experiment" } },
+    { type:"broken", gateRun:"g1", detail:{} },
+  ]));
+  const data = await new ReportSource(f.root).read();
+  assert.equal(data.activity.events.length, 2);
+  assert.ok(data.warnings.some(w => w.includes("Caminho absoluto")));
+  assert.ok(data.warnings.some(w => w.includes("Evento de gate incompleto")));
+  const page = reportPage(null); page.context.data = data; page.run("renderReport(data)");
+  assert.match(page.element("#now").innerHTML, /experiment/);
+  assert.match(page.element("#now").innerHTML, /sem linhas \[PROGRESSO\] ainda/);
+});
+test("resolves nested gate logs from a repository workspace and preserves failures", async () => {
+  const f = projectFixture(), dir = "research/project/runs/gates/g2", absolute = "D:\\repo\\research\\project\\runs\\gates\\g2", at = "2026-11-03T13:00:00Z";
+  f.set("research/project/runs/gate-events.jsonl", jsonl([
+    { type:"gate-start", gateRun:"g2", timestamp:at, detail:{ logDir:absolute } },
+    { type:"step-start", gateRun:"g2", timestamp:at, detail:{ step:"tests", stepLog:`${absolute}\\tests.log` } },
+    { type:"step-end", gateRun:"g2", timestamp:at, detail:{ step:"tests", status:"failed", error:"compilacao falhou" } },
+    { type:"gate-end", gateRun:"g2", timestamp:at, detail:{ status:"failed" } },
+  ]));
+  f.set(`${dir}/tests.log`, "erro\n");
+  const data = await new ReportSource(f.root).read();
+  assert.equal(data.activity.rest.gateLogs[`${dir}/tests.log`], "erro\n");
+  assert.deepEqual(data.activity.events[2].errors, ["compilacao falhou"]);
+  const page = reportPage(null); page.context.data = data; page.run("renderReport(data)");
+  assert.match(page.element("#steps").innerHTML, /compilacao falhou/);
+  assert.match(page.element("#steps").innerHTML, /class="bad">failed/);
+});
 test("summarizes graph visits, edges, FanOut/FanIn and MiddlewareRejected", () => {
   const graph = summarizeGraph([{ specId:"S", kind:"NodeEntered", data:{ graph:"g", node:"fan", visit:2, nodePath:"root" } }, { specId:"S", kind:"NodeCompleted", data:{ graph:"g", node:"fan", nodePath:"root", result:{ type:"FanOut", branchResults:[{ branchId:"a", result:{ terminalNode:"done", visitedNodes:["x"], nodeResults:[{ verdict:"Pass" }] } }] } } }, { specId:"S", kind:"EdgeTaken", data:{ graph:"g", nodePath:"root", from:"fan", to:"join" } }, { specId:"S", kind:"MiddlewareRejected", data:{ graph:"g", nodePath:"root", node:"join", phase:"before", stopReason:"InsufficientCredits" } }])[0]; assert.equal(graph.nodes[0].visits, 2); assert.equal(graph.transitions[0].count, 1); assert.equal(graph.nodes[0].branches[0].branchId, "a"); assert.equal(graph.rejections[0].stopReason, "InsufficientCredits");
 });

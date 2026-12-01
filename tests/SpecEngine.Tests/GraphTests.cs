@@ -147,13 +147,16 @@ public sealed class GraphTests
         Assert.Contains(new Store(fixture.Root).Journal(), e => e.Kind == "ExternalEditAccepted" && e.Data.GetProperty("kind").GetString() == "contract");
     }
 
-    [Fact]
-    public async Task GraphSequenceRejectsMissingGateAndDoesNotPersistCompletion()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GraphSequenceRejectsMissingOrStaleGateWithoutPersistingCompletion(bool writerAfterGate)
     {
         using var fixture = new Fixture();
         var graph = ValidGraph();
-        graph = graph with { Nodes = graph.Nodes.Select(n => n.Id == "verify" ? n with { VerifyIds = ["other"] } : n).ToArray() };
-        var manifest = WithGraph(fixture, graph, Role("Implementer"), Role("Auditor")) with
+        graph = graph with { Nodes = graph.Nodes.Select(n => n.Id == "verify" ? n with { VerifyIds = [writerAfterGate ? "check" : "other"] } : n).ToArray() };
+        var auditor = writerAfterGate ? Role("Auditor") with { Capabilities = [RoleCapability.Read, RoleCapability.Write] } : Role("Auditor");
+        var manifest = WithGraph(fixture, graph, Role("Implementer"), auditor) with
         {
             Verification = [new("check", "dotnet", ["--version"]), new("other", "dotnet", ["--info"])],
             Execution = new(graph.Id),
@@ -161,6 +164,9 @@ public sealed class GraphTests
         };
         var runner = new CustomGraphRunner((_, _) => Task.FromResult(new AgentResult(Verdict.Pass, "ok", ["C1"], [], Handoff)));
         var executor = new GraphExecutor(new FakeRunner((_, _) => throw new Exception()), new NamedVerifier(), runner);
+        await Assert.ThrowsAsync<InvalidDataException>(() => GraphSequence.RunAsync(manifest, manifest.Specs[0], executor, default));
+        Assert.False(GraphSequence.IsDone(manifest, manifest.Specs[0]));
+        Assert.Single(Directory.GetFiles(new Store(fixture.Root).Root, "resume.json", SearchOption.AllDirectories));
         await Assert.ThrowsAsync<InvalidDataException>(() => GraphSequence.RunAsync(manifest, manifest.Specs[0], executor, default));
         Assert.False(GraphSequence.IsDone(manifest, manifest.Specs[0]));
     }
@@ -282,12 +288,113 @@ public sealed class GraphTests
             Graphs = [graph], RoleSets = [new("default", [Role("Implementer"), Role("Reviewer")])],
             Execution = new(graph.Id), Middleware = [new("invariant-verifier")],
         };
-        var runner = new FakeRunner((request, _) => Task.FromResult(new AgentResult(Verdict.Pass, "ok", ["C1"], [], Handoff,
-            VerifyAddenda: request.Role == SpecEngine.Role.Reviewer ? [new("check-extra", "critério", "return 1;")] : null,
-            Usage: new(1, "fake"))));
+        var calls = 0;
+        var output = Path.Combine(fixture.Root, "src", "result.txt");
+        var runner = new FakeRunner((request, _) =>
+        {
+            calls++;
+            if (request.Role == SpecEngine.Role.Implementer) File.WriteAllText(output, "implemented");
+            return Task.FromResult(new AgentResult(Verdict.Pass, "ok", ["C1"], [], Handoff,
+                VerifyAddenda: request.Role == SpecEngine.Role.Reviewer ? [new("check-extra", "critério", "return 1;")] : null,
+                Usage: new(1, "fake")));
+        });
         var executor = new GraphExecutor(runner, new FakeVerifier());
         await Assert.ThrowsAsync<InvalidOperationException>(() => GraphSequence.RunAsync(manifest, manifest.Specs[0], executor, default, new FakeAddendumRunner(_ => 1)));
         Assert.False(GraphSequence.IsDone(manifest, manifest.Specs[0]));
+        var checkpoint = Assert.Single(Directory.GetFiles(new Store(fixture.Root).Root, "resume.json", SearchOption.AllDirectories));
+        var resumed = await GraphSequence.RunAsync(manifest, manifest.Specs[0], executor, default, new FakeAddendumRunner(_ => 0));
+        Assert.Equal("done", resumed!.TerminalNode);
+        Assert.Equal(2, calls);
+        Assert.True(File.Exists(checkpoint));
+        Assert.True(GraphSequence.IsDone(manifest, manifest.Specs[0]));
+        Assert.Equal(Identity.FileHash(output), new Store(fixture.Root).Read<GraphCompletion>(manifest.Specs[0].Id, GraphSequence.CompletionFile)!.Outputs["src/result.txt"]);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PlanRetainsCompletedCheckpointUntilAdvancingToNextSpec(bool interrupt)
+    {
+        using var fixture = new Fixture();
+        var first = fixture.Manifest.Specs[0];
+        var second = first with { Id = "002", Dependencies = [first.Id] };
+        var manifest = fixture.Manifest with
+        {
+            Workspace = ".", Specs = [first, second],
+            Graphs = [ValidGraph()], RoleSets = [new("custom", [Role("Implementer"), Role("Auditor")])],
+            Execution = new("custom-flow"), Middleware = [new("invariant-verifier")],
+        };
+        var path = Path.Combine(fixture.Root, "manifest.json");
+        Store.Atomic(path, Json.Encode(manifest));
+        var store = new Store(fixture.Root);
+        var calls = new List<string>();
+        string? firstCheckpoint = null;
+        var runner = new CustomGraphRunner((request, _) =>
+        {
+            calls.Add(request.Spec.Id);
+            if (request.Spec.Id == second.Id)
+            {
+                Assert.NotNull(firstCheckpoint);
+                Assert.False(File.Exists(firstCheckpoint));
+                Assert.NotNull(store.Read<GraphCompletion>(first.Id, GraphSequence.CompletionFile));
+            }
+            return Task.FromResult(new AgentResult(Verdict.Pass, "ok", ["C1"], [], Handoff));
+        });
+        var executor = new GraphExecutor(new FakeRunner((_, _) => throw new Exception()), new NamedVerifier(), runner);
+        using var stop = new CancellationTokenSource();
+        if (interrupt)
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => GraphSequence.RunPlanAsync(path, "V1", null, null, _ => executor, stop.Token,
+                report: (spec, _) =>
+                {
+                    if (spec.Id != first.Id) return;
+                    firstCheckpoint = Assert.Single(Directory.GetFiles(store.Root, "resume.json", SearchOption.AllDirectories));
+                    stop.Cancel();
+                }));
+            Assert.True(File.Exists(firstCheckpoint));
+        }
+        await GraphSequence.RunPlanAsync(path, "V1", null, null, _ => executor, default,
+            report: (spec, _) =>
+            {
+                if (spec.Id == first.Id)
+                    firstCheckpoint = Assert.Single(Directory.GetFiles(store.Root, "resume.json", SearchOption.AllDirectories));
+            });
+        Assert.Equal([first.Id, first.Id, second.Id, second.Id], calls);
+        var remaining = Assert.Single(Directory.GetFiles(store.Root, "resume.json", SearchOption.AllDirectories));
+        Assert.NotEqual(firstCheckpoint, remaining);
+        Assert.True(GraphSequence.IsDone(Engine.Load(path), second));
+    }
+
+    [Fact]
+    public async Task CompletionPublicationFailureRetainsCheckpointWithoutRepeatingAgents()
+    {
+        using var fixture = new Fixture();
+        var graph = ValidGraph();
+        var manifest = WithGraph(fixture, graph, Role("Implementer"), Role("Auditor")) with
+        {
+            Execution = new(graph.Id), Middleware = [new("invariant-verifier")],
+        };
+        var store = new Store(fixture.Root);
+        var completionPath = Path.Combine(store.SpecDir(manifest.Specs[0].Id), GraphSequence.CompletionFile);
+        Directory.CreateDirectory(completionPath);
+        var calls = 0;
+        var runner = new CustomGraphRunner((_, _) =>
+        {
+            calls++;
+            return Task.FromResult(new AgentResult(Verdict.Pass, "ok", ["C1"], [], Handoff));
+        });
+        var executor = new GraphExecutor(new FakeRunner((_, _) => throw new Exception()), new NamedVerifier(), runner);
+        var error = await Record.ExceptionAsync(() => GraphSequence.RunAsync(manifest, manifest.Specs[0], executor, default));
+        Assert.True(error is IOException or UnauthorizedAccessException, error?.ToString());
+        var checkpoint = Assert.Single(Directory.GetFiles(store.Root, "resume.json", SearchOption.AllDirectories));
+        Assert.False(GraphSequence.IsDone(manifest, manifest.Specs[0]));
+        Directory.Delete(completionPath);
+
+        var resumed = await GraphSequence.RunAsync(manifest, manifest.Specs[0], executor, default);
+        Assert.Equal("done", resumed!.TerminalNode);
+        Assert.Equal(2, calls);
+        Assert.True(File.Exists(checkpoint));
+        Assert.True(GraphSequence.IsDone(manifest, manifest.Specs[0]));
     }
 
     [Fact]
