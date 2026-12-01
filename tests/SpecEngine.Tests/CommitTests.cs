@@ -276,6 +276,136 @@ public class CommitTests
         Assert.Contains("src/root.cs", parentLog);
     }
 
+    [Fact]
+    public async Task ExternalSubmoduleAutoCommitUsesBothRepositoriesAndPreservesStaging()
+    {
+        using var f = new Fixture(); using var source = new Fixture();
+        var (m, product) = await ExternalSubmoduleAsync(f, source);
+        File.WriteAllText(Path.Combine(f.Root, "unrelated.txt"), "trabalho alheio");
+        await GitAsync(f.Root, "add", "--", "unrelated.txt");
+        var staged = await GitAsync(f.Root, "diff", "--cached", "--binary");
+        var productHead = await GitAsync(product, "rev-parse", "HEAD");
+        var checks = 0;
+        var runner = new FakeRunner(async (request, tools) =>
+        {
+            Assert.Equal(productHead, await GitAsync(product, "rev-parse", "HEAD"));
+            if (request.Role == Role.Implementer)
+            {
+                await tools.CallAsync("files.write", """{"path":"src/new.cs","content":"workspace"}""", default);
+                await tools.CallAsync("files.write", """{"path":"@EvoCore/src/base.cs","content":"external"}""", default);
+            }
+            else Assert.Equal(1, checks);
+            return Pass;
+        });
+        var result = await RunAsync(m, runner, new CountingVerifier(() => { checks++; return 0; }));
+        Assert.Equal("done", result!.TerminalNode);
+        Assert.Equal(2, checks);
+        Assert.Equal("external", await GitAsync(product, "show", "HEAD:src/base.cs"));
+        Assert.Equal(await GitAsync(product, "rev-parse", "HEAD"), await GitAsync(f.Root, "rev-parse", "HEAD:product"));
+        Assert.Equal(staged, await GitAsync(f.Root, "diff", "--cached", "--binary"));
+        var receipts = new Store(m.Workspace).Read<CommitReceipt[]>("001", CompletionCommit.ReceiptsFile)!;
+        Assert.Equal(2, receipts.Length);
+        Assert.Contains(receipts, receipt => receipt.Paths.Contains("@EvoCore/src/base.cs"));
+        Assert.True(GraphSequence.IsDone(m, m.Specs[0]));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ExternalSubmoduleWithPreexistingGitlinkChangeIsNotAdopted(bool staged)
+    {
+        using var f = new Fixture(); using var source = new Fixture();
+        var (m, product) = await ExternalSubmoduleAsync(f, source);
+        File.WriteAllText(Path.Combine(product, "src", "base.cs"), "human");
+        await GitAsync(product, "add", "--", "src/base.cs");
+        await GitAsync(product, "commit", "-m", "Human change");
+        if (staged) await GitAsync(f.Root, "add", "--", "product");
+        var parentHead = await GitAsync(f.Root, "rev-parse", "HEAD");
+        var childHead = await GitAsync(product, "rev-parse", "HEAD");
+        var tools = new ToolBroker(m, m.Specs[0], Role.Implementer, new Store(m.Workspace), "impl");
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            tools.CallAsync("files.write", """{"path":"@EvoCore/src/base.cs","content":"engine"}""", default));
+        Assert.Contains("Gitlink", error.Message);
+        Assert.Equal("human", File.ReadAllText(Path.Combine(product, "src", "base.cs")));
+        Assert.Equal(parentHead, await GitAsync(f.Root, "rev-parse", "HEAD"));
+        Assert.Equal(childHead, await GitAsync(product, "rev-parse", "HEAD"));
+    }
+
+    [Fact]
+    public async Task ExternalSubmoduleCommitRecoveryPropagatesGitlinkOnce()
+    {
+        using var f = new Fixture(); using var source = new Fixture();
+        var (m, product) = await ExternalSubmoduleAsync(f, source);
+        var store = new Store(m.Workspace);
+        var tools = new ToolBroker(m, m.Specs[0], Role.Implementer, store, "impl");
+        await tools.CallAsync("files.write", """{"path":"@EvoCore/src/base.cs","content":"engine"}""", default);
+        var pending = Assert.Single(store.Read<OwnedWrite[]>("001", CompletionCommit.WritesFile)!);
+        var marker = "SpecEngine-Change: 001/" + Identity.Text(pending.Path + ":" + pending.Hash);
+        await GitAsync(product, "add", "--", "src/base.cs");
+        await GitAsync(product, "commit", "-m", $"SpecEngine: 001\n\n{marker}\n\nCo-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>");
+        var childHead = await GitAsync(product, "rev-parse", "HEAD");
+        var receipts = await CompletionCommit.ApplyAsync(m, m.Specs[0], store, "resume", default);
+        Assert.Equal(childHead, Assert.Single(receipts).Commit);
+        Assert.Equal(childHead, await GitAsync(f.Root, "rev-parse", "HEAD:product"));
+        var parentHead = await GitAsync(f.Root, "rev-parse", "HEAD");
+        await CompletionCommit.ApplyAsync(m, m.Specs[0], store, "resume-again", default);
+        Assert.Equal(parentHead, await GitAsync(f.Root, "rev-parse", "HEAD"));
+    }
+
+    [Fact]
+    public async Task ExternalHeadChangedAfterWriteBlocksAutomaticCommit()
+    {
+        using var f = new Fixture(); using var source = new Fixture();
+        var (m, product) = await ExternalSubmoduleAsync(f, source);
+        var store = new Store(m.Workspace);
+        var tools = new ToolBroker(m, m.Specs[0], Role.Implementer, store, "impl");
+        await tools.CallAsync("files.write", """{"path":"@EvoCore/src/base.cs","content":"engine"}""", default);
+        File.WriteAllText(Path.Combine(product, "authority.md"), "human");
+        await GitAsync(product, "commit", "--only", "-m", "Human change", "--", "authority.md");
+        var parentHead = await GitAsync(f.Root, "rev-parse", "HEAD");
+        var childHead = await GitAsync(product, "rev-parse", "HEAD");
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => CompletionCommit.ApplyAsync(m, m.Specs[0], store, "run", default));
+        Assert.Contains("HEAD", error.Message);
+        Assert.Equal(parentHead, await GitAsync(f.Root, "rev-parse", "HEAD"));
+        Assert.Equal(childHead, await GitAsync(product, "rev-parse", "HEAD"));
+        Assert.Equal("engine", File.ReadAllText(Path.Combine(product, "src", "base.cs")));
+    }
+
+    [Fact]
+    public async Task FailedGateDoesNotCommitExternalSubmodule()
+    {
+        using var f = new Fixture(); using var source = new Fixture();
+        var (configured, product) = await ExternalSubmoduleAsync(f, source);
+        var m = configured with { Graphs = [configured.Graphs![0] with { MaxVisits = 2 }] };
+        var parentHead = await GitAsync(f.Root, "rev-parse", "HEAD");
+        var childHead = await GitAsync(product, "rev-parse", "HEAD");
+        var runner = new FakeRunner(async (request, tools) =>
+        {
+            if (request.Role == Role.Implementer)
+                await tools.CallAsync("files.write", """{"path":"@EvoCore/src/base.cs","content":"engine"}""", default);
+            return Pass;
+        });
+        await Assert.ThrowsAsync<InvalidOperationException>(() => RunAsync(m, runner, new FakeVerifier(true)));
+        Assert.Equal(parentHead, await GitAsync(f.Root, "rev-parse", "HEAD"));
+        Assert.Equal(childHead, await GitAsync(product, "rev-parse", "HEAD"));
+    }
+
+    private static async Task<(Manifest Manifest, string Product)> ExternalSubmoduleAsync(Fixture f, Fixture source)
+    {
+        await InitAsync(f.Root); await InitAsync(source.Root);
+        var product = Path.Combine(f.Root, "product");
+        await GitAsync(f.Root, "-c", "protocol.file.allow=always", "submodule", "add", source.Root, "product");
+        await ConfigureAsync(product);
+        var workspace = Path.Combine(f.Root, "research", "project");
+        Directory.CreateDirectory(workspace);
+        File.WriteAllText(Path.Combine(workspace, "authority.md"), "Contract");
+        File.WriteAllText(Path.Combine(workspace, "spec.md"), "Criterion");
+        await GitAsync(f.Root, "add", "--", "product", "research/project");
+        await GitAsync(f.Root, "commit", "-m", "Add workspace and product");
+        var manifest = Applied(f.Manifest with { Workspace = workspace, AutoCommit = true, ExternalRoots = [new("EvoCore", "../../product", true)] });
+        return (manifest, product);
+    }
+
     private sealed class CountingVerifier(Func<int> exit) : IVerifier
     {
         public Task<CommandResult[]> VerifyAsync(Manifest manifest, CancellationToken ct) =>

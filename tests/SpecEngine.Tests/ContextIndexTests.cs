@@ -47,7 +47,8 @@ public class ContextIndexTests
         foreach (var path in new[] { "@EvoCore/../outside", "@EvoCore/.git/config", "@Other/x", "../EvoCore/source.cs" })
             await Assert.ThrowsAsync<UnauthorizedAccessException>(() => writer.CallAsync("files.read", Json.Encode(new { path }), default));
 
-        Assert.Throws<InvalidDataException>(() => Paths.ValidateExternalRoots(m with { AutoCommit = true }));
+        Paths.ValidateExternalRoots(m with { AutoCommit = true });
+        Assert.Throws<InvalidDataException>(() => Paths.ValidateExternalRoots(m with { Parallelism = new(IsolationMode: IsolationMode.GitWorktree) }));
         Assert.Throws<InvalidDataException>(() => Paths.ValidateExternalRoots(m with { ExternalRoots = [new("EvoCore", "../EvoCore", true), new("Overlap", "../EvoCore/new")] }));
     }
 

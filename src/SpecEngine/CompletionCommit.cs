@@ -80,7 +80,7 @@ public static class CompletionCommit
             }
         }
         var receipts = (store.Read<CommitReceipt[]>(spec.Id, ReceiptsFile) ?? []).ToList();
-        var committedRepos = new List<(string Repository, string? ExternalBase)>();
+        var committedRepos = new List<(string Repository, string? ExternalBase, string? ExternalHead)>();
         foreach (var batch in batches)
         {
             var repo = batch[0].Repository;
@@ -108,7 +108,8 @@ public static class CompletionCommit
                 if (receipts.All(r => r.Commit != head || !SamePath(r.Repository, repo))) receipts.Add(receipt);
                 store.Write(spec.Id, ReceiptsFile, receipts.ToArray());
                 store.Event(executionId, "CommitCompleted", receipt, spec.Id);
-                committedRepos.Add((repo, batch.Any(w => IsExternal(m, w.Path)) ? batch[0].BaseHead : null));
+                var external = batch.Any(w => IsExternal(m, w.Path));
+                committedRepos.Add((repo, external ? batch[0].BaseHead : null, external ? head : null));
             }
             catch (Exception ex)
             {
@@ -117,7 +118,7 @@ public static class CompletionCommit
             }
         }
         foreach (var r in committedRepos.Distinct().OrderByDescending(p => p.Repository.Length))
-            await PropagateGitlinkAsync(store, r.Repository, spec.Id, executionId, ct, r.ExternalBase);
+            await PropagateGitlinkAsync(store, r.Repository, spec.Id, executionId, ct, r.ExternalBase, r.ExternalHead);
         store.Write(spec.Id, WritesFile, Array.Empty<OwnedWrite>());
         return receipts.ToArray();
     }
@@ -137,7 +138,7 @@ public static class CompletionCommit
             {
                 if (batch.Any(w => w.BaseHead != batch[0].BaseHead))
                     throw new InvalidOperationException("Bases divergentes na recuperação de raiz externa.");
-                await PropagateGitlinkAsync(store, group.Key, spec.Id, executionId, ct, batch[0].BaseHead);
+                await PropagateGitlinkAsync(store, group.Key, spec.Id, executionId, ct, batch[0].BaseHead, head);
             }
             var receipts = store.Read<CommitReceipt[]>(spec.Id, ReceiptsFile) ?? [];
             var receipt = new CommitReceipt(group.Key, head, batch.Select(w => w.Path).ToArray(), DateTimeOffset.UtcNow);
@@ -215,7 +216,7 @@ public static class CompletionCommit
         return tree[2];
     }
 
-    private static async Task PropagateGitlinkAsync(Store store, string repo, string spec, string executionId, CancellationToken ct, string? externalBase = null)
+    private static async Task PropagateGitlinkAsync(Store store, string repo, string spec, string executionId, CancellationToken ct, string? externalBase = null, string? externalHead = null)
     {
         var child = repo;
         while (true)
@@ -228,6 +229,8 @@ public static class CompletionCommit
             if (externalBase is not null)
             {
                 var childHead = await GitAsync(child, ["rev-parse", "HEAD"], ct);
+                if (childHead != externalHead)
+                    throw new InvalidOperationException("HEAD da raiz externa mudou durante o commit; propagação recusada: " + relative);
                 var gitlink = await GitlinkAsync(super, relative, ct);
                 if (gitlink != externalBase && gitlink != childHead)
                     throw new InvalidOperationException("Gitlink da raiz externa mudou durante o commit; propagação recusada: " + relative);
@@ -236,15 +239,18 @@ public static class CompletionCommit
                     var subject = await GitAsync(super, ["log", "-1", "--format=%s"], ct);
                     externalBase = subject == $"SpecEngine: {spec} (submódulo {relative})"
                         ? await GitAsync(super, ["rev-parse", "HEAD^"], ct) : parentHead;
+                    externalHead = parentHead;
                     child = super;
                     continue;
                 }
             }
             var status = await GitAsync(super, ["status", "--porcelain=v1", "--", relative], ct);
-            if (status.Length == 0) { if (externalBase is not null) externalBase = parentHead; child = super; continue; }
+            if (status.Length == 0) { if (externalBase is not null) { externalBase = parentHead; externalHead = parentHead; } child = super; continue; }
             var staged = await GitAsync(super, ["diff", "--cached", "--name-only", "--", relative], ct);
             if (staged.Length > 0)
                 throw new InvalidOperationException("Índice do superprojeto já contém o gitlink; commit recusado: " + relative);
+            if (externalBase is not null && await GitAsync(super, ["rev-parse", "HEAD"], ct) != parentHead)
+                throw new InvalidOperationException("HEAD do superprojeto mudou durante o commit; propagação recusada: " + relative);
             var hooks = Path.Combine(store.Root, "empty-commit-hooks");
             Directory.CreateDirectory(hooks);
             if (Directory.EnumerateFileSystemEntries(hooks).Any())
@@ -254,7 +260,7 @@ public static class CompletionCommit
                 $"SpecEngine: {spec} (submódulo {relative})\n\nCo-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>", "--", relative], ct);
             var head = await GitAsync(super, ["rev-parse", "HEAD"], ct);
             store.Event(executionId, "GitlinkCommitted", new { superproject = super, submodule = relative, commit = head }, spec);
-            if (externalBase is not null) externalBase = parentHead;
+            if (externalBase is not null) { externalBase = parentHead; externalHead = head; }
             child = super;
         }
     }

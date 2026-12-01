@@ -23,8 +23,11 @@ relativo ao workspace; as ferramentas de arquivos e diagnósticos usam o alias
 gerados, travessias e links continuam bloqueados; raízes externas não podem
 se sobrepor ao workspace ou entre si. Com raízes externas habilitadas,
 prefixos `@` ficam reservados aos aliases configurados. Alterações são incluídas nos hashes de
-saída e no rastreamento do grafo. `autoCommit` e isolamento `GitWorktree` não
-são suportados com raízes externas. Scripts executam no host, sem sandbox.
+saída e no rastreamento do grafo. `autoCommit` cria commits nos respectivos
+repositórios e, quando são submódulos, atualiza os gitlinks nos superprojetos;
+gitlinks previamente alterados impedem o commit automático. A operação entre
+repositórios não é atômica. Isolamento `GitWorktree` não é suportado com
+raízes externas. Scripts executam no host, sem sandbox.
 
 ### Histórico de ferramentas
 
@@ -499,13 +502,14 @@ agente. O padrão da engine é desativado; o manifesto V5 habilita explicitament
 O broker registra antes de cada `files.write` o arquivo, hash, repositório,
 HEAD e se estava limpo. Somente essas escritas, ainda idênticas às aprovadas,
 podem entrar no commit. Arquivo já modificado antes da primeira escrita,
-alteração concorrente, índice modificado no mesmo arquivo ou HEAD movido por
-outro processo **bloqueiam** o commit e impedem Done. Não se limpa nem reverte
+alteração concorrente ou índice modificado no mesmo arquivo **bloqueiam** o
+commit e impedem Done; em raízes externas, também é rejeitado HEAD movido por
+outro processo. Não se limpa nem reverte
 trabalho para contornar o bloqueio. Arquivos com alterações preexistentes de
 tentativas anteriores à habilitação não são adotados retroativamente.
 
 Há um commit por repositório: arquivos do submódulo são commitados nele;
-o gitlink no pai não é incluído automaticamente. `git commit --only` preserva
+o gitlink é propagado em commit separado no superprojeto. `git commit --only` preserva
 staging alheio; arquivos novos usam intent-to-add. Hooks são isolados em um
 diretório vazio para não modificar conteúdo após os gates. Falha de identidade,
 assinatura, Git ou timeout é explícita: não há commit vazio/sucesso fictício.
