@@ -58,6 +58,7 @@ public static class Engine
             if (string.IsNullOrWhiteSpace(source) || source != Path.GetRelativePath(m.Workspace, Paths.Inside(m.Workspace, source)).Replace('\\', '/') || source == ".")
                 throw new InvalidDataException("appendOnlySources exige caminhos de arquivos relativos normalizados: " + source);
         }
+                ValidateExternalModels(m);
         GraphValidator.Validate(m);
         GraphSequence.Validate(m);
         LoopPlanner.Validate(m);
@@ -86,6 +87,20 @@ public static class Engine
             throw new InvalidDataException("localDecision: comando, orçamento (16 MiB..2.000.000.000 bytes) ou inicialização (1..600 s) inválidos.");
         if (d.Model is { } model && new[] { model.ModelId, model.WeightsHash, model.Quantization, model.Runtime, model.Template }.Any(string.IsNullOrWhiteSpace))
             throw new InvalidDataException("localDecision.model exige modelId, weightsHash, quantization, runtime e template.");
+    }
+
+    private static void ValidateExternalModels(Manifest m)
+    {
+        foreach (var (name, model) in m.ExternalModels ?? [])
+        {
+            if (string.IsNullOrWhiteSpace(name)) throw new InvalidDataException("externalModels: nome inválido.");
+            if (string.IsNullOrWhiteSpace(model.Provider) || string.IsNullOrWhiteSpace(model.ModelId) || string.IsNullOrWhiteSpace(model.Endpoint))
+                throw new InvalidDataException($"externalModels.{name}: provider, modelId e endpoint são obrigatórios.");
+            if (!Uri.TryCreate(model.Endpoint, UriKind.Absolute, out var uri) || (uri.Scheme != "http" && uri.Scheme != "https"))
+                throw new InvalidDataException($"externalModels.{name}: endpoint precisa ser HTTP/HTTPS.");
+            if (model.Runtime is not null && string.IsNullOrWhiteSpace(model.Runtime))
+                throw new InvalidDataException($"externalModels.{name}: runtime não pode ser vazio se definido.");
+        }
     }
 
     public static string ContractHash(Manifest m, SpecDefinition spec)

@@ -113,10 +113,11 @@ public static class CreditLedger
     }
     public static CreditRecord Charge(Store store, string spec, string executionId, RoleSettings role, decimal? limit, AgentUsage? usage)
     {
-        var measured = usage?.AiCredits;
-        var charged = measured ?? limit ?? 0m;
+        var external = usage?.BilledExternally == true;
+        var measured = external ? null : usage?.AiCredits;
+        var charged = external ? 0m : measured ?? limit ?? 0m;
         var record = new CreditRecord(executionId, role.Role, role.Model, measured, charged, usage?.Source ?? "unavailable",
-            measured is null ? usage?.Error ?? "Consumo não informado pelo executor; cobrado o limite do papel." : null, DateTimeOffset.UtcNow);
+            external ? usage?.Error : measured is null ? usage?.Error ?? "Consumo não informado pelo executor; cobrado o limite do papel." : null, DateTimeOffset.UtcNow);
         store.Append(spec, File, record);
         return record;
     }

@@ -11,4 +11,26 @@ public sealed partial class CopilotRunner
  public static IEnumerable<string> McpToolNames(Manifest manifest)=>(manifest.McpServers??[]).SelectMany(kv=>kv.Value.Tools.Select(t=>kv.Key+"/"+t));
  private static bool McpAllowed(Manifest manifest,string? server,string? tool)=>server is not null&&tool is not null&&manifest.McpServers?.GetValueOrDefault(server)is{}s&&s.Tools.Any(t=>t==tool||server+"-"+t==tool||server+"/"+t==tool);
  private static bool IsPublicUrl(string value)=>Uri.TryCreate(value,UriKind.Absolute,out var uri)&&uri.Scheme=="https"&&!uri.IsLoopback&&uri.Host.Contains('.')&&!System.Net.IPAddress.TryParse(uri.Host,out _);
+
+ public static (string ModelId, GitHub.Copilot.ProviderConfig? Provider) ResolveModel(Manifest manifest, string model)
+ {
+     if (manifest.ExternalModels?.TryGetValue(model, out var external) != true)
+         return (model, null);
+
+     string Expand(string value) => McpPolicy.Expand(value)
+         ?? throw new InvalidDataException($"Variável de ambiente ausente para o modelo externo '{model}'.");
+
+     return (external.ModelId, new GitHub.Copilot.ProviderConfig
+     {
+         Type = external.Provider.Trim().ToLowerInvariant() switch
+         {
+             "nvidia" or "ollama" or "openai-compatible" => "openai",
+             var type => type
+         },
+         BaseUrl = external.Endpoint,
+         ApiKey = external.ApiKey is { } key ? Expand(key) : null,
+         Headers = external.Headers?.ToDictionary(header => header.Key, header => Expand(header.Value)),
+         WireApi = external.WireApi
+     });
+ }
 }

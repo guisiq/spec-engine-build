@@ -26,7 +26,7 @@ public static class EscalationPolicy
         steps is null || (steps.All(s => s.AfterCalls >= 1 && !string.IsNullOrWhiteSpace(s.Model) && s.MaxAiCredits is null or > 0) && steps.Zip(steps.Skip(1)).All(p => p.Second.AfterCalls > p.First.AfterCalls));
 }
 public sealed record ExternalPrerequisite(string SpecId, string StatusFile, string StateFile, string? Handoff = null);
-public sealed partial record Manifest(string Workspace, string[] AuthorityFiles, SpecDefinition[] Specs, CommandSpec[] Verification, string[] WritableRoots, int ContextChars = 48000, int AgentTimeoutSeconds = 900, string Model = "", string CopilotPath = "copilot", string? SandboxImage = null, RoleSettings[]? Roles = null, decimal? CreditBudget = null, ExternalPrerequisite[]? ExternalPrerequisites = null, int AddendumTimeoutSeconds = 600, int MaxToolCalls = 100, LocalDecisionSettings? LocalDecision = null, bool AutoCommit = false, Dictionary<string, McpServerSettings>? McpServers = null, LoopSettings? Loop = null, string[]? HandoffHeadings = null, Dictionary<string, SpecProfile>? SpecProfiles = null, RoleSetDefinition[]? RoleSets = null, GraphDefinition[]? Graphs = null, LoopMiddlewareDefinition[]? Middleware = null, string[]? HashIgnore = null, string[]? Imports = null, ObjectiveDefinition[]? Objectives = null, int MaxSubgraphDepth = 8, int? MaxConsecutiveDiagnosticIterations = null, ParallelismDefinition? Parallelism = null);
+public sealed partial record Manifest(string Workspace, string[] AuthorityFiles, SpecDefinition[] Specs, CommandSpec[] Verification, string[] WritableRoots, int ContextChars = 48000, int AgentTimeoutSeconds = 900, string Model = "", string CopilotPath = "copilot", string? SandboxImage = null, RoleSettings[]? Roles = null, decimal? CreditBudget = null, ExternalPrerequisite[]? ExternalPrerequisites = null, int AddendumTimeoutSeconds = 600, int MaxToolCalls = 100, LocalDecisionSettings? LocalDecision = null, bool AutoCommit = false, Dictionary<string, McpServerSettings>? McpServers = null, Dictionary<string, ExternalModelSettings>? ExternalModels = null, LoopSettings? Loop = null, string[]? HandoffHeadings = null, Dictionary<string, SpecProfile>? SpecProfiles = null, RoleSetDefinition[]? RoleSets = null, GraphDefinition[]? Graphs = null, LoopMiddlewareDefinition[]? Middleware = null, string[]? HashIgnore = null, string[]? Imports = null, ObjectiveDefinition[]? Objectives = null, int MaxSubgraphDepth = 8, int? MaxConsecutiveDiagnosticIterations = null, ParallelismDefinition? Parallelism = null);
 public sealed partial record Manifest
 {
     public JsonElement? MetaPolicy { get; init; }
@@ -46,6 +46,12 @@ public sealed record ContextSettings(bool Pack = true, bool DedupReads = true, i
 }
 public sealed record SpecProfile(string[] Specs, RoleSettings[]? Roles = null, int? ContextChars = null, int? MaxToolCalls = null, string[]? AuthorityWrites = null, decimal? CreditBudget = null, string? Graph = null, Dictionary<string, int>? MaxRoleRuns = null);
 public sealed record McpServerSettings(string Type, string[] Tools, string? Command = null, string[]? Args = null, string? Url = null, Dictionary<string, string>? Env = null, Dictionary<string, string>? Headers = null, int? TimeoutMs = null);
+
+/// <summary>Configuração para modelos externos (ex: NVIDIA Nemotron, modelos Hugging Face via API, etc.)</summary>
+public sealed record ExternalModelSettings(string Provider, string ModelId, string Endpoint, string? ApiKey = null, Dictionary<string, string>? Headers = null, Dictionary<string, string>? Parameters = null, string? Runtime = null, string? WeightsHash = null, string? Quantization = null, string? Template = null, string? WireApi = null)
+{
+    public ModelIdentity ToModelIdentity() => new(ModelId, WeightsHash ?? "", Quantization ?? "", Runtime ?? Provider.ToLowerInvariant(), Template ?? "");
+}
 public sealed record LoopSettings(string Scope, string IdPrefix, string ProposalFile, string SpecRoot, string AnalysisTemplate, string[] CommonInputs, string[] VerifyIds, string[] AnalysisAcceptance, int MaxIterations = 20, LoopDecision[]? ApprovalRequiredFor = null);
 public enum LoopDecision { Deepen, ScaleUp, Pivot, RefuteBranch, Stop }
 public sealed record LoopSpecProposal(string Slug, string Title, string Goal, string[] Scope, string[] OutOfScope, string[] Tasks, string[] Acceptance, string? Profile = null);
@@ -59,7 +65,7 @@ public sealed record ProgressNote(string StopReason, string NextAction, string[]
 public sealed record VerifyAddendumRequest(string Name, string Reason, string Source);
 public sealed record SubspecProposal(string Id, string Title, string Goal, string[] Scope, string[] OutOfScope, string[] Tasks, string[] Acceptance);
 public sealed record SplitProposal(string Parent, string Rationale, string[] Metrics, SubspecProposal[] Subspecs, string[]? ParentKeeps = null);
-public sealed record AgentUsage(decimal? AiCredits, string Source, string? Error = null);
+public sealed record AgentUsage(decimal? AiCredits, string Source, string? Error = null, bool BilledExternally = false);
 public sealed record AgentResult(Verdict Verdict, string Summary, string[] CoveredCriteria, Finding[] Findings, string Handoff, MemoryProposal[]? Memories = null, ProgressNote? Progress = null, VerifyAddendumRequest[]? VerifyAddenda = null, SplitProposal? Split = null, AgentUsage? Usage = null);
 public sealed record AgentRequest(string ExecutionId, Role Role, SpecDefinition Spec, string Context, string Workspace, RoleSettings? Settings = null, Func<AgentResult, string[]>? ResultCheck = null);
 public interface IAgentRunner { Task<AgentResult> RunAsync(AgentRequest request, ToolBroker tools, CancellationToken ct); }
