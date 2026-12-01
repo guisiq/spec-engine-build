@@ -157,6 +157,20 @@ public class GovernanceTests
         Assert.False(GraphSequence.IsDone(m, m.Specs[0]));
     }
 
+    [Fact] public void ExternallyBilledUsageDoesNotConsumeCopilotCredits()
+    {
+        using var fixture = new Fixture();
+        var store = new Store(fixture.Root);
+        var role = new RoleSettings(Role.Implementer, "external", 5m);
+        var usage = new AgentUsage(null, "byok", "Faturado pelo provedor.", BilledExternally: true);
+
+        var record = CreditLedger.Charge(store, "001", "byok-run", role, 5m, usage);
+
+        Assert.Null(record.Measured);
+        Assert.Equal("byok", record.Source);
+        Assert.Equal(0m, CreditLedger.Spent(store, "001"));
+    }
+
     [Fact] public async Task CreditsSpentByEarlierRunsReduceTheBudgetOfTheNextRun()
     {
         using var f = new Fixture(); var calls = 0;

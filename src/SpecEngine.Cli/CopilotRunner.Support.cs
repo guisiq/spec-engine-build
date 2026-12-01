@@ -14,7 +14,7 @@ public sealed partial class CopilotRunner
 
  public static (string ModelId, GitHub.Copilot.ProviderConfig? Provider) ResolveModel(Manifest manifest, string model)
  {
-     if (manifest.ExternalModels?.TryGetValue(model, out var external) != true)
+     if (manifest.ExternalModels is not { } models || !models.TryGetValue(model, out var external))
          return (model, null);
 
      string Expand(string value) => McpPolicy.Expand(value)
@@ -32,5 +32,12 @@ public sealed partial class CopilotRunner
          Headers = external.Headers?.ToDictionary(header => header.Key, header => Expand(header.Value)),
          WireApi = external.WireApi
      });
+ }
+ private static async Task<string> VerifyExternalModelAsync(CopilotSession session, string requested, CancellationToken ct)
+ {
+     var current = await session.Rpc.Model.GetCurrentAsync(ct);
+     if (!string.Equals(current.ModelId, requested, StringComparison.Ordinal))
+         throw new InvalidDataException($"O Copilot não selecionou o modelo externo '{requested}'.");
+     return requested;
  }
 }

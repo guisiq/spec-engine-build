@@ -67,6 +67,7 @@ try
     switch (args[0])
     {
         case "validate": Console.WriteLine("Manifesto válido. Nenhum agente executado."); return 0;
+        case "probe-model" when args.Length == 3: Console.WriteLine(Json.Encode(await CopilotRunner.ProbeModelAsync(manifest, args[2], shutdown.Token))); return 0;
         case "probe-mcp": Console.WriteLine(Json.Encode(await CopilotRunner.ProbeMcpAsync(manifest, shutdown.Token))); return 0;
         case "context" when args.Length == 3:
         {
@@ -224,6 +225,7 @@ SpecEngine
       saída 0 = parada decidida/limite, 1 = spec não concluída ou sem nova proposta, 3 = aguarda loop-approve
   loop-approve <manifest.json>                   aplica a proposta pendente (decisões que exigem aprovação humana)
   loop-status <manifest.json>                    iteração atual, proposta aplicada/pendente
+  probe-model <manifest.json> <modelo>           testa inferência, streaming e ferramenta (pode gerar cobrança)
   probe-mcp <manifest.json>                      lista ferramentas MCP vistas pela sessão (sem prompt)
   context <manifest.json> <spec-id>              mostra o pacote de contexto inicial e a passagem entre etapas (sem agente)
   files <manifest.json> <path> [depth] [--json]  mostra o mapa enriquecido de files_list (sem agente)

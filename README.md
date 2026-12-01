@@ -122,6 +122,7 @@ loop <manifest.json> [opções de run-all]
 loop-approve <manifest.json>
 loop-status <manifest.json>
 probe-mcp <manifest.json>
+probe-model <manifest.json> <modelo>
 context <manifest.json> <spec-id>
 files <manifest.json> <path> [depth] [--json]
 journal <manifest.json> <spec-id>
@@ -538,3 +539,42 @@ um processo isolado antes de adotá-lo.
 - O Job Object é atribuído após `Process.Start`; descendentes criados nessa janela escapam. Fora do Windows apenas o processo raiz é amostrado. VRAM não entra na medição.
 - Memórias são consultadas apenas na spec corrente; specs anteriores chegam pelo `handoff.md`.
 - Referências de evidência apontam para `.spec-engine/`; acesso arbitrário continua proibido. Analyst/Architect acessam somente os metadados estruturados da spec corrente via `runs.*`.
+
+
+## Modelos externos no Copilot
+
+Para selecionar um modelo BYOK diretamente por sessão, declare um alias em
+`externalModels` e use esse alias em `model` no manifesto, no papel ou na
+escalada. O SDK entrega a inferência, o streaming e as chamadas de ferramenta
+ao runtime da Copilot CLI. Exemplo com uma API compatível com OpenAI:
+
+```json
+{
+  "model": "modelo-externo",
+  "externalModels": {
+    "modelo-externo": {
+      "provider": "openai",
+      "modelId": "id-no-provedor",
+      "endpoint": "https://api.exemplo/v1",
+      "wireApi": "completions",
+      "apiKey": "${env:MODELO_API_KEY}"
+    }
+  }
+}
+```
+
+O endpoint deve ser a URL base da API de inferência. O modelo precisa oferecer
+streaming e chamadas de ferramenta. Use referências a variáveis de ambiente
+para chaves e cabeçalhos sensíveis. Os limites de AI credits se aplicam a
+créditos Copilot. Acompanhe o gasto BYOK no provedor.
+
+Para compartilhar o catálogo com a CLI, use `providers.json` ou
+`COPILOT_PROVIDERS_CONFIG` e passe o ID `provedor/modelo` no manifesto. A
+disponibilidade depende do runtime em modo SDK via stdio. Na CLI `1.0.106-2`,
+o teste via stdio rejeitou o ID do registro. Com essa versão, use
+`externalModels` para configurar a sessão pelo SDK.
+
+`probe-mcp` inspeciona o catálogo e as ferramentas sem enviar um prompt.
+`probe-model <manifest.json> <modelo>` envia um prompt fixo para verificar
+seleção, streaming e chamada de ferramenta. Essa verificação pode gerar
+cobrança no provedor.
