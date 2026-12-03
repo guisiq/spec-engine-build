@@ -238,13 +238,11 @@ public class CommitTests
     [Theory]
     [InlineData("missing")]
     [InlineData("staged")]
-    [InlineData("preexisting")]
     public async Task WarnDoesNotBypassOtherCommitGuards(string scenario)
     {
         using var f = new Fixture();
         await InitAsync(f.Root);
         var full = Path.Combine(f.Root, "src", "base.cs");
-        if (scenario == "preexisting") File.WriteAllText(full, "preexisting change");
         var m = f.Manifest with { AutoCommit = true, Execution = new() { ExternalEdits = ExternalEditPolicy.Warn } };
         var store = new Store(f.Root);
         await new ToolBroker(m, m.Specs[0], Role.Implementer, store, "impl")
@@ -256,10 +254,46 @@ public class CommitTests
 
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
             CompletionCommit.ApplyAsync(m, m.Specs[0], store, "resume", default));
-        Assert.Contains(scenario switch { "missing" => "divergiu", "staged" => "Índice", _ => "antes da primeira escrita" }, error.Message);
+        Assert.Contains(scenario == "missing" ? "divergiu" : "Índice", error.Message);
         Assert.Equal(head, await GitAsync(f.Root, "rev-parse", "HEAD"));
         if (scenario != "missing") Assert.Equal("script change", File.ReadAllText(full));
         if (scenario == "staged") Assert.Contains("src/base.cs", await GitAsync(f.Root, "diff", "--cached", "--name-only"));
+    }
+
+    [Theory]
+    [InlineData(ExternalEditPolicy.Block)]
+    [InlineData(ExternalEditPolicy.Warn)]
+    public async Task PreexistingScriptChangesAreCommittedOnlyUnderWarn(ExternalEditPolicy policy)
+    {
+        using var f = new Fixture();
+        await InitAsync(f.Root);
+        var full = Path.Combine(f.Root, "src", "base.cs");
+        File.WriteAllText(full, "script before engine");
+        var m = f.Manifest with { AutoCommit = true, Execution = new() { ExternalEdits = policy } };
+        var store = new Store(f.Root);
+        var tools = new ToolBroker(m, m.Specs[0], Role.Implementer, store, "impl");
+        await tools.CallAsync("files.write", "{\"path\":\"src/base.cs\",\"content\":\"owned\"}", default);
+        File.WriteAllText(full, "script between writes");
+        var head = await GitAsync(f.Root, "rev-parse", "HEAD");
+
+        if (policy == ExternalEditPolicy.Block)
+        {
+            await Assert.ThrowsAsync<InvalidOperationException>(() => tools.CallAsync("files.write", "{\"path\":\"src/base.cs\",\"content\":\"owned again\"}", default));
+            var error = await Assert.ThrowsAsync<InvalidOperationException>(() => CompletionCommit.ApplyAsync(m, m.Specs[0], store, "resume", default));
+            Assert.Contains("divergiu", error.Message);
+            File.WriteAllText(full, "owned");
+            error = await Assert.ThrowsAsync<InvalidOperationException>(() => CompletionCommit.ApplyAsync(m, m.Specs[0], store, "resume", default));
+            Assert.Contains("antes da primeira escrita", error.Message);
+            Assert.Equal(head, await GitAsync(f.Root, "rev-parse", "HEAD"));
+            return;
+        }
+
+        await tools.CallAsync("files.write", "{\"path\":\"src/base.cs\",\"content\":\"owned again\"}", default);
+        Assert.Single(await CompletionCommit.ApplyAsync(m, m.Specs[0], store, "resume", default));
+        Assert.Equal("owned again", await GitAsync(f.Root, "show", "HEAD:src/base.cs"));
+        var kinds = store.Journal().Where(e => e.Kind == "ExternalEditAccepted").Select(e => e.Data.GetProperty("kind").GetString()).ToArray();
+        Assert.Contains("write-base", kinds);
+        Assert.Contains("commit-preexisting", kinds);
     }
 
     [Fact]

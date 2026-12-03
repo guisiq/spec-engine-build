@@ -79,7 +79,7 @@ public static class OutputSchemaRegistry
         return path.Equals(trimmed, comparison) || path.StartsWith(trimmed + Path.DirectorySeparatorChar, comparison);
     }
 }
-public enum GraphNodeType { Agent, Gate, Decision, Subgraph, FanOut, FanIn }
+public enum GraphNodeType { Agent, Gate, Addendum, Decision, Subgraph, FanOut, FanIn }
 public sealed record GraphNode(string Id, GraphNodeType Type, string? Role = null, string[]? VerifyIds = null, string? Subgraph = null, int? MaxVisits = null, string? RoleId = null, string? TargetGraph = null, Dictionary<string, string>? InputBindings = null, decimal? BudgetShare = null, int? MaxCalls = null, Dictionary<string, string>? OutputBindings = null, string[]? Branches = null, FanInMode JoinMode = FanInMode.All, int? Quorum = null, string? Compose = null)
 {
     [JsonIgnore] public string EffectiveRole => Role ?? RoleId ?? string.Empty;

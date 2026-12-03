@@ -32,7 +32,7 @@ public static class StepBrief
             Set(state, "verifyAddenda", submitted.VerifyAddenda is { Length: > 0 } addenda ? Json.Encode(addenda) : null);
             Set(state, "split", submitted.Split is { } split ? Json.Encode(split) : null);
         }
-        if (node.Type == GraphNodeType.Gate)
+        if (node.Type is GraphNodeType.Gate or GraphNodeType.Addendum)
         {
             var failed = (result.Commands ?? []).Where(c => c.ExitCode != 0 || c.TimedOut).ToArray();
             if (result.GateOk == true || failed.Length == 0) { state.Remove("gateFailures"); state.Remove("gateNode"); }

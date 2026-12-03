@@ -70,6 +70,7 @@ public static partial class LoopPlanner
         if (p.Evidence is not { Length: > 0 } || p.Evidence.Any(string.IsNullOrWhiteSpace)) errors.Add("evidence obrigatória (referências a runs/registro/análise).");
         if (p.Decision == LoopDecision.Stop) return errors.ToArray();
         if (p.Specs is not { Length: >= 1 and <= 4 }) { errors.Add("Proponha de 1 a 4 specs."); return errors.ToArray(); }
+        if (p.Specs.Any(s => s is null)) { errors.Add("specs não pode conter itens nulos."); return errors.ToArray(); }
         if (p.Specs.Select(s => s.Slug).Distinct().Count() != p.Specs.Length) errors.Add("slugs duplicados.");
         foreach (var s in p.Specs)
         {
@@ -81,6 +82,42 @@ public static partial class LoopPlanner
             if (new[] { s.Scope, s.OutOfScope, s.Tasks, s.Acceptance }.SelectMany(x => x ?? []).Any(string.IsNullOrWhiteSpace)) errors.Add($"{s.Slug}: entradas vazias.");
         }
         return errors.ToArray();
+    }
+    internal static LoopProposal ParseAndValidateProposal(string content, Manifest manifest, int expectedIteration)
+    {
+        var loop = manifest.Loop ?? throw new InvalidOperationException("Manifesto sem seção loop.");
+        LoopProposal proposal;
+        try { proposal = Json.Decode<LoopProposal>(content); }
+        catch (Exception ex) when (ex is System.Text.Json.JsonException or InvalidDataException)
+        { throw new InvalidDataException("Proposta do loop inválida: JSON fora do esquema esperado. " + ex.Message, ex); }
+        var errors = Check(loop, proposal, expectedIteration)
+            .Concat((proposal.Specs ?? []).Where(s => s is not null).Select(s => s.Profile).Append(proposal.AnalysisProfile).OfType<string>()
+                .Where(name => manifest.SpecProfiles?.ContainsKey(name) != true).Distinct().Select(name => $"perfil desconhecido em specProfiles: {name}.")).ToArray();
+        if (errors.Length > 0) throw new InvalidDataException("Proposta do loop inválida: " + string.Join("; ", errors));
+        return proposal;
+    }
+    internal static string[] SubmissionErrors(LoopContext context)
+    {
+        var loop = context.Manifest.Loop;
+        if (loop is null) return [];
+        var journal = context.Store.Journal().Where(e => e.ExecutionId == context.RunId && e.SpecId == context.Spec.Id).ToArray();
+        var completedWrites = journal.Where(e => e.Kind == "ToolCompleted" && e.Data.ValueKind == System.Text.Json.JsonValueKind.Object &&
+            e.Data.TryGetProperty("name", out var name) && name.GetString() == "files.write" &&
+            e.Data.TryGetProperty("callId", out var callId) && callId.ValueKind == System.Text.Json.JsonValueKind.String)
+            .Select(e => e.Data.GetProperty("callId").GetString()).ToHashSet(StringComparer.Ordinal);
+        var proposalPath = RepoPaths.Norm(loop.ProposalFile);
+        var wroteProposal = journal.Any(e => e.Kind == "ToolIntent" && e.Data.ValueKind == System.Text.Json.JsonValueKind.Object &&
+            e.Data.TryGetProperty("name", out var name) && name.GetString() == "files.write" &&
+            e.Data.TryGetProperty("target", out var target) && target.ValueKind == System.Text.Json.JsonValueKind.String &&
+            RepoPaths.Comparer.Equals(RepoPaths.Norm(target.GetString()!), proposalPath) &&
+            e.Data.TryGetProperty("callId", out var callId) && callId.ValueKind == System.Text.Json.JsonValueKind.String &&
+            completedWrites.Contains(callId.GetString()));
+        if (!wroteProposal) return [];
+        var path = Paths.Inside(context.Workspace, loop.ProposalFile);
+        if (!File.Exists(path)) return [$"Arquivo de proposta do loop ausente após a escrita: {loop.ProposalFile}."];
+        try { ParseAndValidateProposal(File.ReadAllText(path), context.Manifest, State(context.Store).Iteration + 1); }
+        catch (InvalidDataException ex) { return [ex.Message]; }
+        return [];
     }
     public enum Outcome { Applied, Stopped, AwaitingApproval, NoNewProposal, LimitReached }
     public sealed record Step(Outcome Outcome, string Message, string[] SpecIds, LoopProposal? Proposal = null);
@@ -94,11 +131,7 @@ public static partial class LoopPlanner
         var hash = Identity.FileHash(path);
         if (hash == state.AppliedProposalHash) return new(Outcome.NoNewProposal, "A proposta atual já foi aplicada; a última análise não gerou nova proposta.", []);
         if (approve && state.PendingProposalHash != hash) throw new InvalidOperationException("Nenhuma proposta pendente idêntica ao arquivo atual para aprovar.");
-        var proposal = Json.Decode<LoopProposal>(File.ReadAllText(path));
-        var errors = Check(l, proposal, state.Iteration + 1)
-            .Concat((proposal.Specs ?? []).Select(s => s.Profile).Append(proposal.AnalysisProfile).OfType<string>()
-                .Where(name => m.SpecProfiles?.ContainsKey(name) != true).Distinct().Select(name => $"perfil desconhecido em specProfiles: {name}.")).ToArray();
-        if (errors.Length > 0) throw new InvalidDataException("Proposta do loop inválida: " + string.Join("; ", errors));
+        var proposal = ParseAndValidateProposal(File.ReadAllText(path), m, state.Iteration + 1);
         if (proposal.Decision == LoopDecision.Stop)
         { Save(store, state with { AppliedProposalHash = hash, PendingProposalHash = null, Message = "Parada decidida: " + proposal.Rationale, At = DateTimeOffset.UtcNow }); return new(Outcome.Stopped, proposal.Rationale, [], proposal); }
         if (state.Iteration >= l.MaxIterations) return new(Outcome.LimitReached, $"Limite de {l.MaxIterations} iterações atingido.", [], proposal);

@@ -18,6 +18,7 @@ public static class DefaultGraph
                 new(fastId, GraphNodeType.Gate, VerifyIds: fastGateIds),
                 new("review", GraphNodeType.Agent, Role: "Reviewer"),
                 new(heavyId, GraphNodeType.Gate, VerifyIds: heavyGateIds),
+                new("addenda", GraphNodeType.Addendum),
                 new("done", GraphNodeType.Decision),
             ],
             [
@@ -27,8 +28,10 @@ public static class DefaultGraph
                 new(fastId, "implement", 0),
                 new("review", heavyId, 10, new(Verdict: Verdict.Pass)),
                 new("review", "implement", 0),
-                new(heavyId, "done", 10, new(GateOk: true)),
+                new(heavyId, "addenda", 10, new(GateOk: true)),
                 new(heavyId, "implement", 0),
+                new("addenda", "done", 10, new(GateOk: true)),
+                new("addenda", "implement", 0),
             ], MaxVisits: 20);
     }
 

@@ -512,9 +512,9 @@ const gateRuns = new Map();
 for (const e of ACT.events) {
   const at = t(e.at);
   let g = gateRuns.get(e.gateRun);
-  if (!g) gateRuns.set(e.gateRun, g = { id:e.gateRun, start:at, end:NaN, last:at, status:null, steps:new Map(), alive:actRest.alive?.[e.gateRun] });
+  if (!g) gateRuns.set(e.gateRun, g = { id:e.gateRun, start:at, end:NaN, last:at, status:null, steps:new Map() });
   g.last = Math.max(g.last, at);
-  if (e.event === "gate-start") { g.start = at; g.pid = e.pid; g.mode = e.mode; g.log = e.log; g.logDir = e.logDir; continue; }
+  if (e.event === "gate-start") { g.start = at; g.mode = e.mode; g.log = e.log; g.logDir = e.logDir; continue; }
   if (e.event === "gate-end") { g.end = at; g.status = e.status; g.exitCode = e.exitCode; g.log ??= e.log; g.summaryFile = e.summary ?? (g.logDir ? `${g.logDir}/summary.json` : null); continue; }
   let s = g.steps.get(e.step);
   if (!s) g.steps.set(e.step, s = { id:e.step, gate:g, start:at, end:NaN, status:null, last:at, progress:[] });
@@ -527,8 +527,7 @@ for (const e of ACT.events) {
 }
 for (const g of gateRuns.values()) {
   const open = !Number.isFinite(g.end);
-  g.state = !open ? g.status : g.alive === false ? "interrompido"
-    : g.alive == null && Date.now() - g.last > 120000 ? "sem confirmação" : "em execução";
+  g.state = !open ? g.status : Date.now() - g.last > 120000 ? "sem confirmação" : "em execução";
   for (const s of g.steps.values()) {
     if (!Number.isFinite(s.end)) { s.status = g.state === "em execução" ? "em execução" : g.state === "sem confirmação" ? "sem confirmação" : "interrompido"; s.running = s.status === "em execução"; }
     s.ms = (Number.isFinite(s.end) ? s.end : s.running ? Date.now() : s.last) - s.start;
@@ -1191,11 +1190,10 @@ function renderActivity() {
   $("#steps").hidden = !steps.length;
 
   $("#orphans").innerHTML = orphans.length ? `<div class="muted" style="margin-top:8px">Logs de experimentos sem registro de término (gate anterior à instrumentação):</div>`
-    + orphans.sort((a, b) => (b.writing - a.writing) || (b.start - a.start)).map(o => `<div class="live ${o.writing ? "" : "stale"}"><div class="ttl"><b>${esc(o.experiment)}</b><span class="muted">${esc(o.key)}</span>
-      ${o.writing == null ? `<span class="warn">sem confirmação de término ou processo ativo</span><span class="muted">última escrita ${hm(o.lastWrite)}</span>`
-        : o.writing ? `<span class="warn">em execução</span><span>rodando há <b>${dur(now - o.start)}</b></span>` : `<span class="bad">interrompido (log fechado sem registro)</span><span class="muted">iniciado ${hm(o.start)}</span>`}
+    + orphans.sort((a, b) => b.start - a.start).map(o => `<div class="live stale"><div class="ttl"><b>${esc(o.experiment)}</b><span class="muted">${esc(o.key)}</span>
+      <span class="warn">sem confirmação de término ou processo ativo</span><span class="muted">última escrita ${hm(o.lastWrite)}</span>
       <span class="muted">${num(o.bytes / 1024, 1)} KiB</span></div>
-      <div class="muted"><code>${esc(o.log)}</code></div>${o.tail ? `<details ${o.writing ? "open" : ""}><summary class="muted">cauda do log</summary><pre>${esc(lastLines(o.tail, 15))}</pre></details>` : ""}</div>`).join("") : "";
+      <div class="muted"><code>${esc(o.log)}</code></div>${o.tail ? `<details><summary class="muted">cauda do log</summary><pre>${esc(lastLines(o.tail, 15))}</pre></details>` : ""}</div>`).join("") : "";
 }
 const prettyResult = s => { const j = tryJson(s); if (j && typeof j.content === "string") return j.content; return j ? JSON.stringify(j, null, 2) : s; };
 

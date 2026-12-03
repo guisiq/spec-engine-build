@@ -430,10 +430,10 @@
           const run = `${base}/${experiment}/${key}`; if (await reader.file(`${run}/result.json`, true)) continue;
           const file = await reader.file(`${run}/stdout.log`, true); if (!file || file.lastModified < Date.now() - 2 * 86400000) continue;
           const progress = await reader.json(`${run}/progress.json`, true), tail = await reader.tail(`${run}/stdout.log`);
-          orphans.push({ experiment, key, log:`${run}/stdout.log`, start:progress?.startedAtUtc, lastWrite:new Date(file.lastModified).toISOString(), bytes:file.size, writing:null, progress:extractProgress(tail, progress), tail });
+          orphans.push({ experiment, key, log:`${run}/stdout.log`, start:progress?.startedAtUtc, lastWrite:new Date(file.lastModified).toISOString(), bytes:file.size, progress:extractProgress(tail, progress), tail });
         }
       }
-      return { events, rest:{ alive:{}, tails, orphans, gateLogs } };
+      return { events, rest:{ tails, orphans, gateLogs } };
     }
   }
 

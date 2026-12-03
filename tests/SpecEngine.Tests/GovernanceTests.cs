@@ -6,8 +6,9 @@ namespace SpecEngine.Tests;
 public sealed class FakeAddendumRunner(Func<string, int> exit) : IAddendumRunner
 {
     public List<string> Calls { get; } = [];
+    public List<string> ScriptPaths { get; } = [];
     public Task<CommandResult> RunAsync(string id, string scriptPath, string workspace, int timeoutSeconds, CancellationToken ct)
-    { Calls.Add(id); return Task.FromResult(new CommandResult(id, exit(id), false, "addendum output", 1)); }
+    { Calls.Add(id); ScriptPaths.Add(scriptPath); return Task.FromResult(new CommandResult(id, exit(id), false, "addendum output", 1)); }
 }
 
 public class GovernanceTests
@@ -182,10 +183,10 @@ public class GovernanceTests
         Assert.Equal(0, calls);
     }
 
-    [Fact] public async Task ReviewerAddendumFailureBlocksCompletionAndOnlyTheReviewerMayRegister()
+    [Fact] public async Task OnlyReviewerMayRegisterAddendaAndTheyRunForTheSpec()
     {
         using var f = new Fixture(); var roles = new List<Role>();
-        var addenda = new FakeAddendumRunner(_ => 1);
+        var addenda = new FakeAddendumRunner(_ => 0);
         var runner = new FakeRunner((r, _) =>
         {
             roles.Add(r.Role);
@@ -204,12 +205,10 @@ public class GovernanceTests
         runner = new FakeRunner((r, _) => Task.FromResult(r.Role == Role.Reviewer
             ? PassFor(r) with { VerifyAddenda = [new("extra-check", "Cobre o critério C1 em profundidade.", "return 0;")] }
             : PassFor(r)));
-        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() => RunAsync(m, runner, addenda: addenda));
-        Assert.Contains("extra-check", failure.Message);
+        var result = await RunAsync(m, runner, addenda: addenda);
+        Assert.Equal("done", result!.TerminalNode);
         Assert.All(addenda.Calls, c => Assert.Equal(VerifyAddenda.Prefix + "extra-check", c));
         Assert.Equal(new[] { "extra-check" }, VerifyAddenda.List(new Store(f.Root), "001").Select(a => a.Name));
-        Assert.False(GraphSequence.IsDone(m, m.Specs[0]));
-        Assert.Equal("done", (await RunAsync(m, runner, addenda: new FakeAddendumRunner(_ => 0)))!.TerminalNode);
         Assert.True(GraphSequence.IsDone(m, m.Specs[0]));
     }
 

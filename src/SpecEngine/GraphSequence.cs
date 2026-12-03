@@ -175,6 +175,9 @@ public static class GraphSequence
             if (!IsDone(manifest, required)) throw new InvalidOperationException("Dependência sem conclusão de grafo válida: " + dependency);
         }
         var graphId = GraphFor(manifest, spec.Id);
+        var graph = manifest.Graphs!.Single(g => g.Id == graphId);
+        if (VerifyAddenda.List(store, spec.Id).Length > 0 && !graph.Nodes.Any(n => n.Type == GraphNodeType.Addendum))
+            throw new InvalidOperationException($"O grafo '{graphId}' precisa de um nó Addendum para executar os adendos da spec '{spec.Id}'.");
         var excluded = manifest.HashIgnore ?? [];
         var specHash = Identity.Text(Json.Encode(spec));
         var pendingCompletion = store.Read<PendingCompletion>(spec.Id, PendingCompletionFile);
@@ -187,7 +190,7 @@ public static class GraphSequence
         }
         var contract = pendingCompletion.ContractHash;
         var before = pendingCompletion.Before;
-        var result = await executor.ExecuteAsync(manifest, graphId, spec, ct, manifestPath is not null && manifest.Execution?.AutoApproveSplits == true, retainSuccessCheckpoint: true);
+        var result = await executor.ExecuteAsync(manifest, graphId, spec, ct, manifestPath is not null && manifest.Execution?.AutoApproveSplits == true, retainSuccessCheckpoint: true, addendumRunner: addendumRunner);
         if (result.Split is { } proposal)
         {
             contract = Sealed("Contrato da spec mudou antes da divisão: ");
@@ -202,9 +205,6 @@ public static class GraphSequence
             GraphExecutor.RestartSequenceCheckpoint(manifest, spec, graphId, ex.Message);
             throw;
         }
-        var addenda = await VerifyAddenda.RunAsync(store, manifest, spec.Id, addendumRunner ?? new DotnetAddendumRunner(), ct);
-        if (addenda.Any(a => a.ExitCode != 0 || a.TimedOut))
-            throw new InvalidOperationException("Adendo de verificação falhou: " + string.Join(", ", addenda.Where(a => a.ExitCode != 0 || a.TimedOut).Select(a => a.Id)));
         contract = Sealed("Contrato, arquivo de autoridade ou entrada da spec foi alterado durante a execução: ");
         // Achados e memória são fechados antes da prova de conclusão: ambos são idempotentes e uma retomada após falha não perde a promoção.
         var evidence = graphId + ":" + contract[..12];
@@ -283,6 +283,12 @@ public static class GraphSequence
         var roles = GraphValidator.Roles(manifest, graph.RoleSet);
         GraphNodeResult[] history = [.. result.PriorNodeResults ?? [], .. result.NodeResults];
         var lastWrite = Array.FindLastIndex(history, n => graph.Nodes.FirstOrDefault(x => x.Id == n.NodeId) is { Type: GraphNodeType.Agent } node && roles[node.EffectiveRole].Capabilities.Contains(RoleCapability.Write));
+        if (VerifyAddenda.List(store, spec.Id).Length > 0)
+        {
+            var lastAddendum = Array.FindLastIndex(history, n => n.Type == GraphNodeType.Addendum);
+            if (lastAddendum <= lastWrite || history[lastAddendum].GateOk != true)
+                throw new InvalidDataException("Adendo de verificação ausente ou sem aprovação após a última escrita: " + spec.Id);
+        }
         var gates = history.Skip(lastWrite + 1).SelectMany(n => n.Commands ?? []).GroupBy(c => c.Id, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.Last(), StringComparer.Ordinal);
         foreach (var id in spec.Criteria.SelectMany(c => c.VerifyIds).Distinct(StringComparer.Ordinal))
             if (!gates.TryGetValue(id, out var gate) || gate.ExitCode != 0 || gate.TimedOut)

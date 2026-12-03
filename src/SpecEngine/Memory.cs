@@ -54,6 +54,9 @@ public sealed class MemoryCatalog
         var known = Records.Select(r => r.Id).ToHashSet(StringComparer.Ordinal);
         return proposals.Select(p =>
         {
+            // Modelos costumam preencher campo opcional com "null" ou vazio; isso equivale a ausência.
+            if (string.IsNullOrWhiteSpace(p.Supersedes) || p.Supersedes.Trim().Equals("null", StringComparison.OrdinalIgnoreCase))
+                p = p with { Supersedes = null };
             var now = DateTimeOffset.UtcNow;
             var statement = p.Statement?.Trim() ?? "";
             var id = "M-" + Identity.Text(specId + "\n" + p.Kind + "\n" + Normalize(statement))[..12];

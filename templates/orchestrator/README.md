@@ -53,11 +53,12 @@ implement (Implementer) ──► verify (gates; fast_verify/heavy_verify se hou
                        review (Reviewer independente, somente leitura)
                                 │ Pass
                                 ▼
-                  final_verify (reexecução dos gates) ──► done
-                                │ falha ──► implement
+                  final_verify (reexecução dos gates) ──► addenda ──► done
+                                │ falha                     │ falha
+                                └──────────────► implement ◄┘
 ```
 
-Existe um único fluxo de execução, o **grafo**. Sem `roleSets`/`graphs`/`objectives`, o motor deriva o `default-flow` acima; um manifesto com grafos próprios (reparo, `gate_audit`, `analyst`, subgrafos, fan-out) usa a mesma máquina. O laço de reparo é limitado por `maxVisits`/`maxCalls`/`creditBudget` (regra 4). Achados de qualquer papel entram no **ledger** único da spec (`ledger.json`) e voltam ao próximo agente como "ACHADOS ABERTOS"; as escritas do motor são registradas em `owned-writes.json` e só elas entram no commit automático.
+Existe um único fluxo de execução, o **grafo**. Sem `roleSets`/`graphs`/`objectives`, o motor deriva o `default-flow` acima; um manifesto com grafos próprios (reparo, `gate_audit`, `analyst`, subgrafos, fan-out) usa a mesma máquina. O nó `Addendum` executa somente os adendos registrados para a spec atual; seu resultado tem `gateOk` como um gate e falhas seguem a aresta de reparo. Coloque-o depois das escritas e antes do terminal `done`. O laço de reparo é limitado por `maxVisits`/`maxCalls`/`creditBudget` (regra 4). Achados de qualquer papel entram no **ledger** único da spec (`ledger.json`) e voltam ao próximo agente como "ACHADOS ABERTOS"; as escritas do motor são registradas em `owned-writes.json` e só elas entram no commit automático.
 
 ### Regras críticas de operação para evitar bloqueios
 

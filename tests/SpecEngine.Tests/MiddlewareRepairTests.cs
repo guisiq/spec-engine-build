@@ -45,6 +45,40 @@ public sealed class MiddlewareRepairTests
   Assert.Equal(2, errors.Length); Assert.Contains(errors, e => e.Description.Contains("no-pointer.json")); Assert.Contains(errors, e => e.Description.Contains("/a/9/value"));
  }
 
+ [Fact] public async Task InvalidLoopProposalWrittenByCurrentExecutionIsReturnedForRepair()
+ {
+  using var f = new Fixture();
+  var graph = DefaultGraph.Definition("check");
+  var manifest = f.Manifest with { Loop = new("V1", "L-I", "loop/next.json", "specs", "analysis.md", ["spec.md"], ["check"], ["Análise registrada"], 3) };
+  var store = new Store(f.Root);
+  var context = new LoopContext { Manifest = manifest, Graph = graph, Node = graph.Nodes[0], Spec = manifest.Specs[0], Store = store, RunId = "run", Workspace = f.Root, RemainingCredits = 30, Role = Writer };
+  Directory.CreateDirectory(Path.Combine(f.Root, "loop"));
+  File.WriteAllText(Path.Combine(f.Root, "loop", "next.json"), """{"iteration":1,"decision":"Pivot","rationale":"evidência","evidence":["runs/registry.jsonl"],"specs":[{"id":"CGP2-I01a-pivot","goal":"testar pivot","scope":["teste"],"hypothesis":"ganho"}]}""");
+  context.Store.Event(context.RunId, "ToolIntent", new { callId = "write-1", name = "files.write", target = "loop/next.json" }, context.Spec.Id);
+  context.Store.Event(context.RunId, "ToolCompleted", new { callId = "write-1", name = "files.write" }, context.Spec.Id);
+
+  var middleware = new InvariantVerifierMiddleware(new("invariant-verifier"), null);
+  var errors = middleware.Precheck(context, Pass);
+  context.AgentResult = Pass;
+  await middleware.OnAfterNodeAsync(context, default);
+
+  Assert.Contains(errors, error => error.Contains("Proposta do loop inválida", StringComparison.Ordinal));
+  Assert.Equal(Verdict.Repair, context.AgentResult!.Verdict);
+  Assert.Contains(context.AgentResult.Findings, finding => finding.Description.Contains("Proposta do loop inválida", StringComparison.Ordinal));
+ }
+
+ [Fact] public void ExistingInvalidLoopProposalIsIgnoredWhenCurrentExecutionDidNotWriteIt()
+ {
+  using var f = new Fixture();
+  var graph = DefaultGraph.Definition("check");
+  var manifest = f.Manifest with { Loop = new("V1", "L-I", "loop/next.json", "specs", "analysis.md", ["spec.md"], ["check"], ["Análise registrada"], 3) };
+  var context = new LoopContext { Manifest = manifest, Graph = graph, Node = graph.Nodes[0], Spec = manifest.Specs[0], Store = new Store(f.Root), RunId = "run", Workspace = f.Root, RemainingCredits = 30, Role = Writer };
+  Directory.CreateDirectory(Path.Combine(f.Root, "loop"));
+  File.WriteAllText(Path.Combine(f.Root, "loop", "next.json"), """{"id":"stale-invalid-proposal"}""");
+
+  Assert.Empty(new InvariantVerifierMiddleware(new("invariant-verifier"), null).Precheck(context, Pass));
+ }
+
  [Fact] public async Task PrecheckIgnoresNonGitWorkspaceAndBlocksDirtyGitTarget()
  {
   using var f = new Fixture(); var graph = DefaultGraph.Definition("check");

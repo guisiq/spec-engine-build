@@ -18,7 +18,8 @@ public static class CompletionCommit
         writes = await ReconcileAsync(m, spec, store, writes, executionId, ct);
         var previous = writes.SingleOrDefault(w => SamePath(w.Path, path));
         var before = File.Exists(full) ? Identity.FileHash(full) : null;
-        if (previous is not null && previous.Hash != before && previous.BeforeHash != before)
+        if (previous is not null && previous.Hash != before && previous.BeforeHash != before
+            && !ExternalEdits.Accept(m, store, "write-base", path, previous.Hash, before, spec.Id))
             throw new InvalidOperationException("Arquivo alterado fora da execução registrada; escrita automática recusada: " + path);
         if (previous is null)
         {
@@ -75,7 +76,8 @@ public static class CompletionCommit
                 if (!Paths.IsWritable(m, spec, full) || SpecProfilePolicy.IsProtected(m, spec, full))
                     throw new UnauthorizedAccessException("Commit fora das permissões da spec: " + write.Path);
                 if (write.BaseHash == write.Hash) continue;
-                if (!write.InitiallyClean)
+                // Sob Warn, alterações anteriores (ex.: feitas por scripts) entram no commit e ficam registradas no journal.
+                if (!write.InitiallyClean && !ExternalEdits.Accept(m, store, "commit-preexisting", write.Path, write.BaseHash, write.Hash, spec.Id))
                     throw new InvalidOperationException("Commit recusado: arquivo já continha alterações antes da primeira escrita da engine: " + write.Path);
                 changed.Add(write);
             }

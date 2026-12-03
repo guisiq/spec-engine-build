@@ -45,7 +45,7 @@ public sealed class StructuredSubmissionContractTests
    return Task.FromResult(submit.Complete(new(null,"test")));
   });
   var result = await new GraphExecutor(runner, new FakeVerifier()).ExecuteAsync(m, DefaultGraph.Id, m.Specs[0], default);
-  Assert.Equal(new[]{"implement","implement","verify","review","final_verify","done"}, result.VisitedNodes);
+  Assert.Equal(new[]{"implement","implement","verify","review","final_verify","addenda","done"}, result.VisitedNodes);
  }
  [Fact] public async Task AuthorFixesGraphInvariantsInsideTheSessionWithoutAnotherNodeCall()
  {
@@ -64,7 +64,7 @@ public sealed class StructuredSubmissionContractTests
    return Task.FromResult(submit.Complete(new(null,"test")));
   });
   var result = await new GraphExecutor(runner, new FakeVerifier()).ExecuteAsync(m, DefaultGraph.Id, m.Specs[0], default);
-  Assert.Equal(new[]{"implement","verify","review","final_verify","done"}, result.VisitedNodes);
+  Assert.Equal(new[]{"implement","verify","review","final_verify","addenda","done"}, result.VisitedNodes);
   Assert.DoesNotContain(new Store(f.Root).Journal(), e => e.Kind == "InvariantRejected");
   Assert.Equal(hash, Assert.Single(new MemoryCatalog(new Store(f.Root), m).Records).Sources.Single().Hash);
  }

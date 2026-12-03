@@ -283,11 +283,16 @@ public sealed class GraphTests
     {
         using var fixture = new Fixture();
         var graph = DefaultGraph.Definition("check");
+        var firstSpec = fixture.Manifest.Specs.Single();
+        var secondSpec = firstSpec with { Id = "002" };
         var manifest = fixture.Manifest with
         {
+            Specs = [firstSpec, secondSpec],
             Graphs = [graph], RoleSets = [new("default", [Role("Implementer"), Role("Reviewer")])],
             Execution = new(graph.Id), Middleware = [new("invariant-verifier")],
         };
+        var store = new Store(fixture.Root);
+        VerifyAddenda.Register(store, secondSpec.Id, SpecEngine.Role.Reviewer, "other-spec", [new("other-check", "somente da segunda spec", "return 0;")]);
         var calls = 0;
         var output = Path.Combine(fixture.Root, "src", "result.txt");
         var runner = new FakeRunner((request, _) =>
@@ -298,16 +303,21 @@ public sealed class GraphTests
                 VerifyAddenda: request.Role == SpecEngine.Role.Reviewer ? [new("check-extra", "critério", "return 1;")] : null,
                 Usage: new(1, "fake")));
         });
+        var addendumAttempts = 0;
+        var addendumRunner = new FakeAddendumRunner(_ => ++addendumAttempts == 1 ? 1 : 0);
         var executor = new GraphExecutor(runner, new FakeVerifier());
-        await Assert.ThrowsAsync<InvalidOperationException>(() => GraphSequence.RunAsync(manifest, manifest.Specs[0], executor, default, new FakeAddendumRunner(_ => 1)));
-        Assert.False(GraphSequence.IsDone(manifest, manifest.Specs[0]));
-        var checkpoint = Assert.Single(Directory.GetFiles(new Store(fixture.Root).Root, "resume.json", SearchOption.AllDirectories));
-        var resumed = await GraphSequence.RunAsync(manifest, manifest.Specs[0], executor, default, new FakeAddendumRunner(_ => 0));
-        Assert.Equal("done", resumed!.TerminalNode);
-        Assert.Equal(2, calls);
-        Assert.True(File.Exists(checkpoint));
-        Assert.True(GraphSequence.IsDone(manifest, manifest.Specs[0]));
-        Assert.Equal(Identity.FileHash(output), new Store(fixture.Root).Read<GraphCompletion>(manifest.Specs[0].Id, GraphSequence.CompletionFile)!.Outputs["src/result.txt"]);
+        var result = await GraphSequence.RunAsync(manifest, firstSpec, executor, default, addendumRunner);
+        Assert.Equal("done", result!.TerminalNode);
+        Assert.Equal(4, calls);
+        Assert.Equal(2, addendumAttempts);
+        Assert.Equal(2, result.NodeResults.Count(n => n.NodeId == "implement"));
+        Assert.Contains(new GraphTransition("addenda", "implement", 0), result.Transitions);
+        Assert.Equal(new bool?[] { false, true }, result.NodeResults.Where(n => n.Type == GraphNodeType.Addendum).Select(n => n.GateOk).ToArray());
+        Assert.Equal(["addendum:check-extra", "addendum:check-extra"], addendumRunner.Calls);
+        Assert.All(addendumRunner.ScriptPaths, path => Assert.EndsWith(Path.Combine("specs", firstSpec.Id, "verify-addenda", "check-extra.cs"), path));
+        Assert.True(GraphSequence.IsDone(manifest, firstSpec));
+        Assert.False(GraphSequence.IsDone(manifest, secondSpec));
+        Assert.Equal(Identity.FileHash(output), store.Read<GraphCompletion>(firstSpec.Id, GraphSequence.CompletionFile)!.Outputs["src/result.txt"]);
     }
 
     [Theory]
@@ -579,6 +589,7 @@ public sealed class GraphTests
             new("verify", GraphNodeType.Gate, VerifyIds: ["check"]),
             new("repair", GraphNodeType.Agent, Role: "Repairer"),
             new("review", GraphNodeType.Agent, Role: "Reviewer"),
+            new("addenda", GraphNodeType.Addendum),
             new("done", GraphNodeType.Decision),
         ],
         [
@@ -586,8 +597,10 @@ public sealed class GraphTests
             new("verify", "review", 10, new(GateOk: true)),
             new("verify", "repair", 0, null),
             new("repair", "verify", 0, null),
-            new("review", "done", 10, new(Verdict: Verdict.Pass)),
+            new("review", "addenda", 10, new(Verdict: Verdict.Pass)),
             new("review", "repair", 0, null),
+            new("addenda", "done", 10, new(GateOk: true)),
+            new("addenda", "repair", 0, null),
         ], MaxVisits: 4);
         var manifest = WithGraph(fixture, graph, Role("Implementer"), new("Repairer", [RoleCapability.Read, RoleCapability.Write], ["files.read"], "agent-result-v3", "test-model"), Role("Reviewer"));
         var source = Path.Combine(fixture.Root, "src", "a.cs"); File.WriteAllText(source, "class A {}");
@@ -611,7 +624,7 @@ public sealed class GraphTests
             ? new CommandResult(v.Id, 1, false, string.Join('\n', Enumerable.Range(1, 60).Select(i => "linha " + i)) + "\nsrc/a.cs(3,1): error CS1002: ; expected", 5)
             : new CommandResult(v.Id, 0, false, "ok", 1)).ToArray());
 
-        var result = await new GraphExecutor(new FakeRunner((_, _) => throw new Exception()), verifier, runner).ExecuteAsync(manifest, graph.Id, manifest.Specs[0], default);
+        var result = await new GraphExecutor(new FakeRunner((_, _) => throw new Exception()), verifier, runner, defaultAddendumRunner: new FakeAddendumRunner(_ => 0)).ExecuteAsync(manifest, graph.Id, manifest.Specs[0], default);
 
         Assert.Equal("done", result.TerminalNode);
         Assert.DoesNotContain("ENTRADA DESTA ETAPA", prompts[0].Prompt);

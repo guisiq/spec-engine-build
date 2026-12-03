@@ -40,7 +40,7 @@ dotnet run --project report\server\ReportServer.csproj -- --workspace D:\repo\ev
 ```
 
 Abra **http://127.0.0.1:5087/**. O painel carrega automaticamente e consulta os
-arquivos atuais a cada 30 segundos, sem seletor de pastas ou `build-report.ps1`.
+arquivos atuais a cada 30 segundos, sem seletor de pastas.
 Use **Atualizar agora** para leitura imediata. Mantenha o terminal aberto;
 **Ctrl+C** encerra o servidor. Não abra o HTML por `file://` neste modo.
 
@@ -62,7 +62,7 @@ Abra `report/index.html` diretamente no **Chrome ou Edge** e clique em
 **Selecionar projeto**. Escolha a pasta raiz que contém `.spec-engine` no
 seletor tradicional (`input webkitdirectory`), sem usar `showDirectoryPicker`.
 O navegador pode pedir confirmação para disponibilizar os arquivos à página;
-eles são processados localmente, sem servidor, `data.js` ou `build-report.ps1`.
+eles são processados localmente, sem servidor.
 Mantenha `report-data.js` ao lado do HTML.
 
 Esse modo representa os arquivos no momento da seleção: **não atualiza
@@ -115,7 +115,7 @@ antes de limitar o texto, preservando sequências `\n` que sejam conteúdo liter
 | Plano | Componente | Arquivo |
 |---|---|---|
 | Kit Base | Funcionamento base do orquestrador (manifesto base com modelos `mai-code-2` / `mai-code-2-flash` e família `gemini-4-argon` / `carbon` / `hydrogen` / `neon`, protocolo, template de análise, gates com prazo e sandbox) | `templates/orchestrator/` |
-| §3, §6 | Executor único baseado em grafo (nós Agent/Gate/Decision/Subgraph/FanIn), revisão independente como nó, conclusão com prova de contrato e saídas; o grafo padrão `default-flow` (implement → verify → review → final_verify → done) é derivado do manifesto | `GraphExecutor.cs`, `GraphSequence.cs`, `DefaultGraph.cs`, `Engine.cs` (validação e hash do contrato) |
+| §3, §6 | Executor único baseado em grafo (nós Agent/Gate/Addendum/Decision/Subgraph/FanIn), revisão independente como nó, conclusão com prova de contrato e saídas; o grafo padrão `default-flow` (implement → verify → review → final_verify → addenda → done) é derivado do manifesto | `GraphExecutor.cs`, `GraphSequence.cs`, `DefaultGraph.cs`, `Engine.cs` (validação e hash do contrato) |
 | §5 Recuperação | **Journal** append-only de eventos operacionais (intenção → resultado; ids, hashes e roteamento, sem texto de prompt), cauda truncada descartada, operações não confirmadas reobservadas | `Storage.cs` |
 | §5 Continuidade | **Trace** de carga de trabalho por execução (`.spec-engine/traces/`): texto do `StepInput`, uso/custo, diffs, `ContextPack`; consultável pelas ferramentas `traces.*` | `TraceStore.cs` |
 | §6 | **Ledger** único requisito → achado → evidência com chave estável e deduplicação; estado, brief do próximo agente, guarda `openFindings` e conclusão leem só dele | `Ledger.cs` |
@@ -240,7 +240,10 @@ e das verificações, com o middleware padrão. O campo `execution.mode`
 foi removido (o manifesto rejeita campos desconhecidos). `run-all` executa uma
 sequência e `loop` controla sua repetição.
 A conclusão exige terminal `done`, `invariant-verifier`, cobertura dos
-critérios e gates obrigatórios após a última escrita. Alterações no contrato
+critérios e gates obrigatórios após a última escrita. Adendos registrados para
+a spec são executados no nó `Addendum` do grafo; falhas seguem a aresta
+`gateOk: false` para reparo, e a conclusão só ocorre após uma execução bem-sucedida
+posterior à última escrita. Alterações no contrato
 ou nas saídas registradas invalidam a retomada. Alterações posteriores nas mesmas
 saídas são aceitas quando registradas por outra spec concluída. Após uma
 interrupção, escritas não confirmadas ou mudanças sem conclusão exigem revisão
@@ -308,7 +311,8 @@ com `autoCommit: false`. As demais alterações seguem `execution.externalEdits`
 - `Warn`: essas situações são registradas e a execução
   segue. O `clean-worktree` emite `ExternalEditDetected` com os arquivos; as
   demais travas emitem `ExternalEditAccepted` (`contract`, `output`,
-  `split-contract`, `split-manifest`, `unconfirmed-tool`, `commit-output`) uma vez por valor e
+  `split-contract`, `split-manifest`, `unconfirmed-tool`, `write-base`, `commit-output`,
+  `commit-preexisting`) uma vez por valor e
   guardam o aceite em `.spec-engine/accepted-external-edits.json`. A conclusão
   passa a registrar o contrato atual. Specs já concluídas **não** são
   reexecutadas automaticamente quando o contrato muda; use `--from` para isso.
@@ -523,12 +527,16 @@ podem entrar no commit. Com `externalEdits: "Block"`, o conteúdo deve permanece
 idêntico ao registrado. Com `Warn`, a divergência em arquivo existente é aceita
 como `ExternalEditAccepted` (`commit-output`, hashes anterior e atual) e o
 conteúdo atual passa a ser o alvo do commit, inclusive mudanças por scripts.
-Esse aceite não reexecuta os gates nem a revisão. Arquivo ausente, já modificado antes da primeira escrita,
-alteração posterior ao aceite ou índice modificado no mesmo arquivo **bloqueiam** o
-commit e impedem Done; em raízes externas, também é rejeitado HEAD movido por
-outro processo. Não se limpa nem reverte
-trabalho para contornar o bloqueio. Arquivos com alterações preexistentes de
-tentativas anteriores à habilitação não são adotados retroativamente.
+Esse aceite não reexecuta os gates nem a revisão. Ainda com `Warn`, um arquivo que
+já tinha alterações não commitadas antes da primeira escrita do motor (ex.: editado
+por script) é aceito como `commit-preexisting`, e uma nova escrita sobre arquivo
+alterado entre escritas registradas é aceita como `write-base`; nesses casos o
+commit do motor **inclui** as alterações anteriores do arquivo. Com `Block`, ambos
+recusam. Arquivo ausente, alteração posterior ao aceite ou índice modificado no
+mesmo arquivo **bloqueiam** o commit e impedem Done em qualquer política; em raízes
+externas, também é rejeitado HEAD movido por outro processo. Não se limpa nem reverte
+trabalho para contornar o bloqueio. Arquivos sem escrita registrada do motor não são
+adotados.
 
 Há um commit por repositório: arquivos do submódulo são commitados nele;
 o gitlink é propagado em commit separado no superprojeto. `git commit --only` preserva

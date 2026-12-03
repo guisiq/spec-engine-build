@@ -69,6 +69,19 @@ public class ComponentTests
         Assert.Empty(reopened.Search("001", ""));
     }
 
+    [Theory]
+    [InlineData("null")]
+    [InlineData(" NULL ")]
+    [InlineData("")]
+    public void SupersedesWithNullTextIsTreatedAsAbsent(string supersedes)
+    {
+        using var f = new Fixture(); var catalog = new MemoryCatalog(f.Root);
+        var memory = Assert.Single(catalog.Propose("001", Role.Analyst, "e", [new(MemoryKind.Fact, "fact", [new("spec.md", SpecHash(f))], Supersedes: supersedes)]));
+        Assert.Equal(MemoryStatus.Proposed, memory.Status);
+        Assert.Null(memory.Supersedes);
+        Assert.Equal(MemoryStatus.Invalid, catalog.Propose("001", Role.Analyst, "e", [new(MemoryKind.Fact, "other", [new("spec.md", SpecHash(f))], Supersedes: "M-absent")])[0].Status);
+    }
+
     [Fact] public void LessonsRequireConditionActionAndExternalEvaluation()
     {
         using var f = new Fixture(); var catalog = new MemoryCatalog(f.Root);

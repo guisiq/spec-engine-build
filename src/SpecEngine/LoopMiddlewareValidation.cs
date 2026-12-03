@@ -22,7 +22,13 @@ public sealed class InvariantVerifierMiddleware(LoopMiddlewareDefinition definit
  {
   // Os títulos obrigatórios formam o contrato do handoff de quem escreve; papéis somente leitura (revisor) não o substituem.
   var headings = c.Role is { } role && !role.Capabilities.Contains(RoleCapability.Write) ? null : c.Manifest.HandoffHeadings;
-  return Findings(c.Workspace, c.Spec, result, headings, c.Role?.OutputSchemaId, c.Manifest, c.Graph, c.Role?.Id is "Architect" or "Analyst", memories);
+  var findings = Findings(c.Workspace, c.Spec, result, headings, c.Role?.OutputSchemaId, c.Manifest, c.Graph, c.Role?.Id is "Architect" or "Analyst", memories).ToList();
+  foreach (var error in LoopPlanner.SubmissionErrors(c))
+  {
+   var criterion = c.Spec.Criteria[0].Id;
+   findings.Add(new("middleware-invariant-" + Identity.Text(criterion + "\n" + error)[..12], criterion, error, "engine_submit"));
+  }
+  return findings.DistinctBy(f => f.Id).ToArray();
  }
  public Finding[] Validate(string workspace, SpecDefinition spec, AgentResult result, string[]? headings = null, string? outputSchemaId = OutputSchemaRegistry.Default, Manifest? manifest = null, GraphDefinition? graph = null, bool allowPartialPass = false)
  {
